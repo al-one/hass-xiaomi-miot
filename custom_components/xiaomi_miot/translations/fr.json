@@ -23,8 +23,10 @@
                     "username": "ID / e-mail du compte Xiaomi",
                     "password": "Mot de passe",
                     "captcha": "Captcha",
+                    "verify_ticket": "Code de vérification à deux facteurs",
                     "server_country": "Emplacement du serveur MiCloud",
                     "conn_mode": "Mode de connexion pour l'appareil",
+                    "trans_options": "Traduire les valeurs des propriétés",
                     "filter_models": "Filtrer les appareils par modèle/maison/Wi-Fi (Avancé)"
                 }
             },
@@ -41,7 +43,12 @@
                     "filter_bssid": "Filtrer par BSSID Wi-Fi",
                     "bssid_list": "Liste des BSSID Wi-Fi",
                     "filter_did": "Filtrer par appareil",
-                    "did_list": "Liste des appareils"
+                    "did_list": "Liste des appareils",
+                    "home_ids": "Filtrer par maison (laisser vide pour enregistrer)"
+                },
+                "data_description": {
+                    "filter_did": "En mode exclusion, si vous ne cochez aucune option dans la liste, cela équivaut à inclure tous les appareils.",
+                    "home_ids": "Après avoir coché cette option et validé, vous reviendrez sur cette page,\net la liste des appareils sera actualisée et filtrée selon les maisons cochées."
                 }
             },
             "customizing": {
@@ -53,7 +60,69 @@
                     "model": "Sélectionner le modèle de l'appareil",
                     "model_specified": "Modèle d'appareil spécifié (facultatif)",
                     "only_main_entity": "Uniquement les entités principales (parent)",
+                    "yaml_mode": "Mode YAML",
+                    "yaml_customizes": "Code YAML de personnalisation",
                     "reset_customizes": "Réinitialiser les personnalisations par défaut",
+                    "binary_sensor_attributes": "Attributs à créer en entités Capteur binaire (binary_sensor_attributes)",
+                    "binary_sensor_properties": "Propriétés à créer en entités Capteur binaire (binary_sensor_properties)",
+                    "bind_sensor": "Capteurs de température / humidité liés (bind_sensor)",
+                    "bind_xiaoai": "Enceinte XiaoAi liée (pour allumer la TV) (bind_xiaoai)",
+                    "brightness_for_off": "Luminosité correspondant à « éteint » (brightness_for_off)",
+                    "brightness_for_on": "Luminosité à l'allumage (brightness_for_on)",
+                    "button_actions": "Actions à créer en entités Bouton (button_actions)",
+                    "button_properties": "Propriétés à créer en entités Bouton (button_properties)",
+                    "chunk_properties": "Nombre max. de propriétés par requête (local) (chunk_properties)",
+                    "close_texts": "Textes signifiant « fermer » (close_texts)",
+                    "closed_position": "Position considérée comme fermée (%) (closed_position)",
+                    "cloud_delay_update": "Délai d'actualisation après une commande cloud (s) (cloud_delay_update)",
+                    "configuration_entities": "Entités de la catégorie Configuration (configuration_entities)",
+                    "coord_type": "Système de coordonnées GPS (coord_type)",
+                    "current_temp_property": "Propriété de température actuelle (current_temp_property)",
+                    "descriptions_for_on": "Valeurs signifiant « allumé » (descriptions_for_on)",
+                    "descriptions_for_off": "Valeurs signifiant « éteint » (descriptions_for_off)",
+                    "deviated_position": "Marge de position (%) (deviated_position)",
+                    "device_class": "Classe d'appareil (device_class)",
+                    "diagnostic_entities": "Entités de la catégorie Diagnostic (diagnostic_entities)",
+                    "disable_preset_modes": "Modes prédéfinis à désactiver (disable_preset_modes)",
+                    "entity_category": "Catégorie d'entité (entity_category)",
+                    "exclude_miot_properties": "Propriétés miot à ignorer (exclude_miot_properties)",
+                    "exclude_miot_services": "Services miot à ignorer (exclude_miot_services)",
+                    "exclude_type": "Types de notifications à ignorer (exclude_type)",
+                    "feeding_measure": "Quantité de croquettes distribuée (feeding_measure)",
+                    "filter_home": "Maisons à prendre en compte (filter_home)",
+                    "interval_seconds": "Intervalle de mise à jour (s) (interval_seconds)",
+                    "main_miot_services": "Services miot principaux (main_miot_services)",
+                    "miot_did": "Identifiant de l'appareil (DID) (miot_did)",
+                    "mitv_lan_host": "Adresse IP locale de la TV (mitv_lan_host)",
+                    "motion_stream_slice": "Segment de la vidéo de mouvement (motion_stream_slice)",
+                    "motion_timeout": "Délai avant fin de détection de mouvement (s) (motion_timeout)",
+                    "number_properties": "Propriétés à créer en entités Nombre (number_properties)",
+                    "open_texts": "Textes signifiant « ouvrir » (open_texts)",
+                    "percentage_property": "Propriété de vitesse en pourcentage (percentage_property)",
+                    "scanner_properties": "Propriétés de détection de présence (scanner_properties)",
+                    "screenshot_compress": "Taux de compression des captures d'écran (%) (screenshot_compress)",
+                    "select_actions": "Actions à créer en entités Sélection (select_actions)",
+                    "select_properties": "Propriétés à créer en entités Sélection (select_properties)",
+                    "sensor_attributes": "Attributs à créer en entités Capteur (sensor_attributes)",
+                    "sensor_properties": "Propriétés à créer en entités Capteur (sensor_properties)",
+                    "sources_via_apps": "Applications à ajouter aux sources (sources_via_apps)",
+                    "sources_via_keycodes": "Touches de télécommande à ajouter aux sources (sources_via_keycodes)",
+                    "speed_property": "Propriété de vitesse (speed_property)",
+                    "stat_power_cost_key": "Clé des statistiques de consommation (stat_power_cost_key)",
+                    "stat_power_cost_type": "Type des statistiques de consommation (stat_power_cost_type)",
+                    "state_class": "Classe d'état (state_class)",
+                    "state_property": "Propriété utilisée comme état (state_property)",
+                    "switch_properties": "Propriétés à créer en entités Interrupteur (switch_properties)",
+                    "target_position_properties": "Propriétés de position cible (target_position_properties)",
+                    "television_name": "Nom de la TV (television_name)",
+                    "text_actions": "Actions à créer en entités Texte (text_actions)",
+                    "time_properties": "Propriétés à créer en entités Heure (time_properties)",
+                    "turn_on_hvac": "Mode de fonctionnement à l'allumage (turn_on_hvac)",
+                    "unit_of_measurement": "Unité de mesure (unit_of_measurement)",
+                    "value_ratio": "Coefficient appliqué à la valeur (value_ratio)",
+                    "video_attribute": "Qualité vidéo (video_attribute)",
+                    "yeelight_smooth_off": "Durée de transition à l'extinction (ms) (yeelight_smooth_off)",
+                    "yeelight_smooth_on": "Durée de transition à l'allumage (ms) (yeelight_smooth_on)",
                     "bool2selects": "Options de personnalisation"
                 }
             },
@@ -121,10 +190,13 @@
                     "username": "Identifiant du compte Xiaomi / Email",
                     "password": "Mot de passe",
                     "captcha": "Captcha",
+                    "verify_ticket": "Code de vérification à deux facteurs",
                     "server_country": "Emplacement du serveur MiCloud",
                     "conn_mode": "Mode de connexion pour l'appareil",
                     "renew_devices": "Forcer la mise à jour des appareils",
-                    "disable_message": "Désactiver le capteur de notification Mihome"
+                    "trans_options": "Traduire les valeurs des propriétés",
+                    "disable_message": "Désactiver le capteur de notification Mihome",
+                    "disable_scene_history": "Désactiver le capteur d'historique des scènes Mihome"
                 }
             },
             "cloud_filter": {
@@ -140,7 +212,12 @@
                     "filter_bssid": "Filtrer le BSSID WiFi",
                     "bssid_list": "Liste des BSSID WiFi",
                     "filter_did": "Filtrer l'appareil",
-                    "did_list": "Liste des appareils"
+                    "did_list": "Liste des appareils",
+                    "home_ids": "Filtrer par maison (laisser vide pour enregistrer)"
+                },
+                "data_description": {
+                    "filter_did": "En mode exclusion, si vous ne cochez aucune option dans la liste, cela équivaut à inclure tous les appareils.",
+                    "home_ids": "Après avoir coché cette option et validé, vous reviendrez sur cette page,\net la liste des appareils sera actualisée et filtrée selon les maisons cochées."
                 }
             }
         },
@@ -159,7 +236,86 @@
             "show_customizes": "[Ajouter une nouvelle intégration](/_my_redirect/config_flow_start?domain=xiaomi_miot) pour modifier la personnalisation.\n{link}\n{tip}"
         }
     },
+    "system_health": {
+        "info": {
+            "component_version": "Version de composant",
+            "can_reach_server": "Connexion serveur Xiaomi API",
+            "can_reach_spec": "Connexion serveur MIoT-Spec",
+            "logged_accounts": "Comptes connectés",
+            "total_devices": "Total appareils MiHome"
+        }
+    },
     "entity": {
+        "button": {
+            "info": {
+                "name": "Infos"
+            }
+        },
+        "sensor": {
+            "clean_area": {
+                "name": "Surface nettoyée"
+            },
+            "clean_time": {
+                "name": "Durée de nettoyage"
+            },
+            "power_cost_today": {
+                "name": "Consommation du jour"
+            },
+            "power_cost_month": {
+                "name": "Consommation du mois"
+            },
+            "power_cost_today_2": {
+                "name": "Consommation du jour"
+            },
+            "power_cost_month_2": {
+                "name": "Consommation du mois"
+            },
+            "props-clean_area": {
+                "name": "Surface nettoyée"
+            },
+            "props-clean_time": {
+                "name": "Durée de nettoyage"
+            },
+            "lock": {
+                "state": {
+                    "bluetooth": "Bluetooth",
+                    "password": "Code",
+                    "biological": "Biométrie",
+                    "key": "Clé mécanique",
+                    "turntable": "Bouton rotatif",
+                    "nfc": "Badge NFC",
+                    "one_time_password": "Code temporaire",
+                    "two_step_verification": "Double authentification",
+                    "coercion": "Ouverture sous contrainte",
+                    "homekit": "HomeKit",
+                    "manual": "Manuel",
+                    "automatic": "Automatique"
+                }
+            },
+            "lock_action": {
+                "state": {
+                    "outside_unlock": "Déverrouillage extérieur",
+                    "lock": "Verrouillage",
+                    "anti_lock_on": "Condamnation intérieure activée",
+                    "anti_lock_off": "Condamnation intérieure désactivée",
+                    "inside_unlock": "Déverrouillage intérieur",
+                    "lock_inside": "Verrouillage intérieur",
+                    "child_lock_on": "Sécurité enfant activée",
+                    "child_lock_off": "Sécurité enfant désactivée",
+                    "lock_outside": "Verrouillage extérieur"
+                }
+            },
+            "door_state": {
+                "state": {
+                    "open": "Ouverte",
+                    "close": "Fermée",
+                    "close_timeout": "Porte non fermée",
+                    "knock": "Frappe à la porte",
+                    "breaking": "Effraction",
+                    "stuck": "Porte bloquée"
+                }
+            }
+        },
         "binary_sensor": {
             "pet_drinking_fountain-water_shortage_status": {
                 "name": "Manque d'eau"
@@ -185,15 +341,272 @@
             "pet_drinking_fountain-out_water_interval": {
                 "name": "Intervalle d'eau"
             }
+        },
+        "climate": {
+            "air_conditioner": {
+                "state_attributes": {
+                    "fan_mode": {
+                        "state": {
+                            "auto": "Auto",
+                            "low": "Faible",
+                            "medium": "Moyenne",
+                            "middle": "Moyenne",
+                            "high": "Forte",
+                            "quiet": "Silence",
+                            "turbo": "Turbo",
+                            "level1": "Niveau 1",
+                            "level2": "Niveau 2",
+                            "level3": "Niveau 3",
+                            "level4": "Niveau 4",
+                            "level5": "Niveau 5",
+                            "level6": "Niveau 6",
+                            "level7": "Niveau 7"
+                        }
+                    },
+                    "swing_mode": {
+                        "state": {
+                            "off": "Fixe",
+                            "vertical": "Vertical",
+                            "horizontal": "Horizontal",
+                            "both": "Vertical et horizontal"
+                        }
+                    }
+                }
+            }
         }
     },
-    "system_health": {
-        "info": {
-            "component_version": "Version de composant",
-            "can_reach_server": "Connexion serveur Xiaomi API",
-            "can_reach_spec": "Connexion serveur MIoT-Spec",
-            "logged_accounts": "Comptes connectés",
-            "total_devices": "Total appareils MiHome"
+    "services": {
+        "send_command": {
+            "name": "Envoyer une commande",
+            "description": "Envoyer une commande miio",
+            "fields": {
+                "entity_id": {
+                    "name": "ID d'entité",
+                    "description": ""
+                },
+                "method": {
+                    "name": "Méthode",
+                    "description": ""
+                },
+                "params": {
+                    "name": "Paramètres",
+                    "description": ""
+                }
+            }
+        },
+        "get_properties": {
+            "name": "Obtenir des propriétés",
+            "description": "Obtenir des propriétés miot",
+            "fields": {
+                "entity_id": {
+                    "name": "ID d'entité",
+                    "description": ""
+                },
+                "mapping": {
+                    "name": "Mapping",
+                    "description": ""
+                },
+                "update_entity": {
+                    "name": "Mettre à jour l'entité",
+                    "description": ""
+                }
+            }
+        },
+        "set_property": {
+            "name": "Définir une propriété",
+            "description": "Définir une propriété miot",
+            "fields": {
+                "entity_id": {
+                    "name": "ID d'entité",
+                    "description": ""
+                },
+                "field": {
+                    "name": "Champ",
+                    "description": ""
+                },
+                "value": {
+                    "name": "Valeur",
+                    "description": ""
+                }
+            }
+        },
+        "set_miot_property": {
+            "name": "Définir une propriété miot",
+            "description": "Définir une propriété miot par siid/piid",
+            "fields": {
+                "entity_id": {
+                    "name": "ID d'entité",
+                    "description": ""
+                },
+                "siid": {
+                    "name": "",
+                    "description": ""
+                },
+                "piid": {
+                    "name": "",
+                    "description": ""
+                },
+                "value": {
+                    "name": "",
+                    "description": ""
+                }
+            }
+        },
+        "call_action": {
+            "name": "Appeler une action",
+            "description": "Appeler une action miot",
+            "fields": {
+                "entity_id": {
+                    "name": "ID d'entité",
+                    "description": ""
+                },
+                "siid": {
+                    "name": "",
+                    "description": ""
+                },
+                "aiid": {
+                    "name": "",
+                    "description": ""
+                },
+                "params": {
+                    "name": "",
+                    "description": ""
+                }
+            }
+        },
+        "intelligent_speaker": {
+            "name": "Enceinte intelligente",
+            "description": "Enceinte intelligente XiaoAi",
+            "fields": {
+                "entity_id": {
+                    "name": "ID d'entité",
+                    "description": "ID de l'entité XiaoAi"
+                },
+                "text": {
+                    "name": "Texte",
+                    "description": ""
+                },
+                "execute": {
+                    "name": "Exécuter",
+                    "description": ""
+                },
+                "silent": {
+                    "name": "Mode silencieux",
+                    "description": ""
+                }
+            }
+        },
+        "xiaoai_wakeup": {
+            "name": "Réveiller XiaoAi",
+            "description": "Réveiller l'enceinte XiaoAi",
+            "fields": {
+                "entity_id": {
+                    "name": "ID d'entité",
+                    "description": "ID de l'entité XiaoAi"
+                },
+                "text": {
+                    "name": "Texte",
+                    "description": ""
+                }
+            }
+        },
+        "get_device_data": {
+            "name": "Obtenir les données de l'appareil",
+            "description": "Obtenir les données d'un appareil Xiaomi depuis le cloud",
+            "fields": {
+                "entity_id": {
+                    "name": "ID d'entité",
+                    "description": ""
+                },
+                "type": {
+                    "name": "Type",
+                    "description": ""
+                },
+                "key": {
+                    "name": "Clé",
+                    "description": ""
+                },
+                "time_start": {
+                    "name": "Début de période",
+                    "description": ""
+                },
+                "time_end": {
+                    "name": "Fin de période",
+                    "description": ""
+                },
+                "limit": {
+                    "name": "Limite",
+                    "description": ""
+                },
+                "group": {
+                    "name": "Groupe",
+                    "description": ""
+                }
+            }
+        },
+        "renew_devices": {
+            "name": "Actualiser les appareils",
+            "description": "Actualiser la liste des appareils Xiaomi en cache",
+            "fields": {
+                "username": {
+                    "name": "Nom d'utilisateur",
+                    "description": ""
+                }
+            }
+        },
+        "get_token": {
+            "name": "Obtenir le jeton",
+            "description": "Obtenir le jeton d'un appareil Xiaomi",
+            "fields": {
+                "name": {
+                    "name": "Nom",
+                    "description": ""
+                }
+            }
+        },
+        "get_bindkey": {
+            "name": "Obtenir la bindkey",
+            "description": "Obtenir la bindkey d'un appareil Bluetooth (BLE)",
+            "fields": {
+                "entity_id": {
+                    "name": "ID d'entité",
+                    "description": ""
+                },
+                "did": {
+                    "name": "DID",
+                    "description": ""
+                }
+            }
+        },
+        "request_xiaomi_api": {
+            "name": "Requête à l'API Xiaomi",
+            "description": "Envoyer une requête à l'API Xiaomi",
+            "fields": {
+                "entity_id": {
+                    "name": "ID d'entité",
+                    "description": ""
+                },
+                "api": {
+                    "name": "API",
+                    "description": ""
+                },
+                "data": {
+                    "name": "Données",
+                    "description": ""
+                },
+                "method": {
+                    "name": "Méthode",
+                    "description": ""
+                },
+                "crypt": {
+                    "name": "Chiffrement",
+                    "description": ""
+                },
+                "sid": {
+                    "name": "",
+                    "description": ""
+                }
+            }
         }
     }
 }
