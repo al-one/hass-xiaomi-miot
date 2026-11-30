@@ -313,6 +313,11 @@ class Device(CustomConfigHelper):
     def conn_mode(self):
         if not self.entry.get_config(CONF_USERNAME):
             return 'local'
+        # `conn_mode` in the config entry applies to the whole account. Allow
+        # `device_customizes` to override it for a single device, for models that
+        # can never be reached locally (e.g. behind NAT on another subnet).
+        if mode := self.custom_config('conn_mode'):
+            return mode
         return self.entry.get_config(CONF_CONN_MODE) or DEFAULT_CONN_MODE
 
     @property
