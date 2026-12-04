@@ -528,33 +528,35 @@
             }
         },
         "get_device_data": {
+            "name": "获取设备数据",
             "description": "获取设备信息",
             "fields": {
                 "entity_id": {
+                    "name": "实体 ID",
                     "description": "实体ID"
                 },
                 "type": {
-                    "name": "Type",
+                    "name": "类型",
                     "description": ""
                 },
                 "key": {
-                    "name": "Key",
+                    "name": "键名",
                     "description": ""
                 },
                 "time_start": {
-                    "name": "Time start",
+                    "name": "开始时间",
                     "description": ""
                 },
                 "time_end": {
-                    "name": "Time end",
+                    "name": "结束时间",
                     "description": ""
                 },
                 "limit": {
-                    "name": "Limit",
+                    "name": "结果数量上限",
                     "description": ""
                 },
                 "group": {
-                    "name": "Group",
+                    "name": "分组",
                     "description": ""
                 }
             }
