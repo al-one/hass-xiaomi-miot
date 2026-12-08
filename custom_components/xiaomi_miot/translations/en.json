@@ -261,6 +261,9 @@
             "power_cost_today": {
                 "name": "Energy Today"
             },
+            "eaten_today": {
+                "name": "Eaten Today"
+            },
             "power_cost_month": {
                 "name": "Energy Month"
             },
