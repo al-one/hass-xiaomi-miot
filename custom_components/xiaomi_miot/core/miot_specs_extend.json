@@ -1990,6 +1990,27 @@
       ]
     }
   ],
+  "xiaomi.feeder.iv2001": [
+    {
+      "iid": 2,
+      "properties": [
+        {"iid": 11, "description": "Bowl Abnormal Status"},
+        {"iid": 13, "description": "Refill Due Status"},
+        {"iid": 15, "description": "Bowl Heap Status"},
+        {"iid": 22, "description": "Bowl Food Weight"},
+        {"iid": 26, "description": "Dispensing Status"},
+        {"iid": 32, "description": "Low Intake Status"}
+      ]
+    }
+  ],
+  "xiaomi.feeder.pi2001": [
+    {
+      "iid": 2,
+      "properties": [
+        {"iid": 22, "description": "Bowl Food Weight"}
+      ]
+    }
+  ],
   "xiaomi.plug.04": [
     {"iid": 4, "properties": [{"iid": 8, "description": "Charging Protection"}]},
     {"iid": 8, "properties": [{"iid": 1, "description": "Quick Countdown"}]},
