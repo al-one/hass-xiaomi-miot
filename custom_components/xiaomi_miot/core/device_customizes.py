@@ -2386,29 +2386,132 @@ DEVICE_CUSTOMIZES = {
         'diagnostic_entities': 'fault,delay_remain_time',
     },
     'xiaomi.feeder.iv2001': {
+        'pet_feeder_cloud_apis': 'eaten_today,desiccant',
         'button_actions': 'pet_food_out,reset_desiccant_life,weigh_manual_calibrate',
         'binary_sensor_properties': 'battery_level',
-        'sensor_properties': 'pet_food_left_level,status,eaten_food_measure,desiccant_left_level,desiccant_left_time',
+        'sensor_properties': 'pet_food_left_level,'
+                             'bowl_abnormal_status,pet_feeder-2.food_out_status,'
+                             'refill_due_status,add_meal_notify_status-2-13,'
+                             'bowl_heap_status,pet_feeder-2.food_heap_status,'
+                             'bowl_food_weight,pet_feeder-2.eaten_food_measure-22,'
+                             'dispensing_status,pet_feeder-2.status-26,'
+                             'low_intake_status,pet_feeder-2.status-32,'
+                             'desiccant_left_level,desiccant_left_time',
+        'sensor_attributes': 'eaten_today',
         'switch_properties': 'add_meal_state,food_intake_state,schedule_state,compensate_switch,prevent_accumulation',
         'select_properties': 'set_screen_display',
         'number_properties': 'target_feeding_measure,food_intake_rate',
+        'exclude_miot_properties': 'pet_feeder-2.eaten_food_measure-18,pet_feeder-2.eaten_food_measure-20,'
+                                   'pet_feeder-2.eaten_food_measure-23,'
+                                   'pet_feeder-2.status-28,pet_feeder-2.status-29,pet_feeder-2.status-31,'
+                                   'pet_feeder_costom-5.status-9,desiccant_left_level,desiccant_left_time',
     },
     'xiaomi.feeder.iv2001:battery_level': {
         'device_class': 'battery',
     },
+    'xiaomi.feeder.iv2001:bowl_abnormal_status-2-11': {
+        'icon': 'mdi:bowl-outline',
+    },
+    'xiaomi.feeder.iv2001:pet_feeder-2.food_out_status': {
+        'icon': 'mdi:bowl-outline',
+    },
+    'xiaomi.feeder.iv2001:pet_feeder-2.refill_due_status': {
+        'icon': 'mdi:bell-ring',
+    },
+    'xiaomi.feeder.iv2001:add_meal_notify_status-2-13': {
+        'icon': 'mdi:bell-ring',
+    },
+    'xiaomi.feeder.iv2001:pet_feeder-2.bowl_heap_status': {
+        'icon': 'mdi:bowl-outline',
+    },
+    'xiaomi.feeder.iv2001:pet_feeder-2.food_heap_status': {
+        'icon': 'mdi:bowl-outline',
+    },
+    'xiaomi.feeder.iv2001:pet_feeder-2.dispensing_status': {
+        'icon': 'mdi:tray-arrow-down',
+    },
+    'xiaomi.feeder.iv2001:pet_feeder-2.status': {
+        'icon': 'mdi:tray-arrow-down',
+    },
+    'xiaomi.feeder.iv2001:pet_feeder-2.low_intake_status': {
+        'icon': 'mdi:trending-down',
+    },
+    'xiaomi.feeder.iv2001:pet_feeder-2.status-32': {
+        'icon': 'mdi:trending-down',
+    },
     'xiaomi.feeder.pi2001': {
+        'pet_feeder_cloud_apis': 'eaten_today,desiccant',
         'chunk_properties': 1,
         'button_actions': 'pet_food_out,reset_desiccant_life,weigh_manual_calibrate',
         'number_properties': 'target_feeding_measure',
-        'sensor_properties': 'pet_food_left_level,fault,eaten_food_measure,desiccant_left_level,desiccant_left_time',
+        'sensor_properties': 'pet_food_left_level,fault,bowl_food_weight,pet_feeder-2.eaten_food_measure-22,'
+                             'desiccant_left_level,desiccant_left_time',
+        'sensor_attributes': 'eaten_today',
         'switch_properties': 'compensate_switch,prevent_accumulation',
+        'exclude_miot_properties': 'pet_feeder-2.eaten_food_measure-18,pet_feeder-2.eaten_food_measure-20,'
+                                   'pet_feeder-2.eaten_food_measure-23,'
+                                   'desiccant_left_level,desiccant_left_time',
+    },
+    'xiaomi.feeder.*:pet_feeder.status': {
+        'icon': 'mdi:paw',
+    },
+    'xiaomi.feeder.*:pet_food_left_level': {
+        'icon': 'mdi:bowl',
     },
     'xiaomi.feeder.*:eaten_food_measure': {
+        'device_class': 'weight',
         'state_class': 'measurement',
         'unit_of_measurement': 'g',
+        'icon': 'mdi:bowl-mix',
+    },
+    'xiaomi.feeder.*:eaten_today': {
+        'device_class': 'weight',
+        'state_class': 'total_increasing',
+        'unit_of_measurement': 'g',
+        'icon': 'mdi:food-drumstick',
+    },
+    'xiaomi.feeder.*:desiccant_left_level': {
+        'icon': 'mdi:water-off',
+    },
+    'xiaomi.feeder.*:desiccant_left_time': {
+        'icon': 'mdi:water-off',
     },
     'xiaomi.feeder.*:pet_food_out': {
-        'action_params': '{{ attrs["target_feeding_measure-2-7"]|default(1) }}',
+        'action_params': '{{ [attrs.get("target_feeding_measure-2-7")|int(1), 1]|max }}',
+        'icon': 'mdi:tray-arrow-down',
+    },
+    'xiaomi.feeder.*:weigh_manual_calibrate': {
+        'icon': 'mdi:scale',
+    },
+    'xiaomi.feeder.*:reset_desiccant_life': {
+        'icon': 'mdi:restore',
+    },
+    'xiaomi.feeder.*:physical_controls_locked': {
+        'icon': 'mdi:lock',
+    },
+    'xiaomi.feeder.*:schedule_state': {
+        'icon': 'mdi:calendar-clock',
+    },
+    'xiaomi.feeder.*:add_meal_state': {
+        'icon': 'mdi:bell-ring',
+    },
+    'xiaomi.feeder.*:food_intake_state': {
+        'icon': 'mdi:bell-alert',
+    },
+    'xiaomi.feeder.*:compensate_switch': {
+        'icon': 'mdi:scale',
+    },
+    'xiaomi.feeder.*:prevent_accumulation': {
+        'icon': 'mdi:bowl-outline',
+    },
+    'xiaomi.feeder.*:set_screen_display': {
+        'icon': 'mdi:monitor-dashboard',
+    },
+    'xiaomi.feeder.*:target_feeding_measure': {
+        'icon': 'mdi:counter',
+    },
+    'xiaomi.feeder.*:food_intake_rate': {
+        'icon': 'mdi:percent',
     },
     'xiaomi.juicer.dems2': {
         'button_actions': 'start_cook,cancel_cooking,resume_cook,set_recipe,pause',
@@ -3923,8 +4026,13 @@ GLOBAL_CONVERTERS = [
         'services': ['battery', 'power_consumption', 'electricity'],
         'converters' : [
             {
+                'props': ['battery_level'],
+                'domain': 'sensor',
+                'exclude_format': ['bool'],
+            },
+            {
                 'props': [
-                    'battery_level', 'electric_power', 'electric_current',
+                    'electric_power', 'electric_current',
                     'voltage', 'leakage_current', 'surge_power',
                 ],
                 'domain': 'sensor',

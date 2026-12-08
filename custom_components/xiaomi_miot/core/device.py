@@ -2,7 +2,7 @@ import logging
 import copy
 import re
 from typing import TYPE_CHECKING, Optional, Callable
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from functools import cached_property
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import TemplateError
@@ -50,6 +50,11 @@ from .templates import template
 
 if TYPE_CHECKING:
     from . import BasicEntity
+
+# Public Mi Home iOS client key required by the pet-feeder eco and consumables APIs.
+MIHOME_IOS_ACCESS_KEY = 'IOS00026747c5acafc2'
+PET_FEEDER_CLOUD_INTERVAL_SECONDS = 300
+PET_FEEDER_CONSUMABLES_INTERVAL_HOURS = 6
 
 InfoConverter = InfoConv().with_option(
     icon='mdi:information',
@@ -598,6 +603,14 @@ class Device(CustomConfigHelper):
         if self.miio_cloud_props:
             lst.append(
                 DataCoordinator(self, self.update_miio_cloud_props, update_interval=timedelta(seconds=interval*2)),
+            )
+        if self.pet_feeder_cloud_apis and self.cloud:
+            seconds = (
+                self.custom_config_integer('pet_feeder_cloud_interval')
+                or max(interval * 5, PET_FEEDER_CLOUD_INTERVAL_SECONDS)
+            )
+            lst.append(
+                DataCoordinator(self, self.update_pet_feeder_cloud, update_interval=timedelta(seconds=seconds)),
             )
         if self.custom_miio_properties:
             lst.append(
@@ -1575,6 +1588,125 @@ class Device(CustomConfigHelper):
             self.available = True
             self.props.update(attrs)
             self.data['updated'] = dt.now()
+            self.dispatch(self.decode_attrs(attrs))
+        return attrs
+
+    @cached_property
+    def pet_feeder_cloud_apis(self):
+        return self.custom_config_list('pet_feeder_cloud_apis') or []
+
+    async def update_pet_feeder_cloud(self, apis=None):
+        """Fetch pet feeder eaten-today and desiccant data from Xiaomi cloud APIs."""
+        if apis is None:
+            apis = self.pet_feeder_cloud_apis
+        if not self.did or not self.cloud or not apis:
+            return
+        owner_id = str(self.info.get('uid') or self.cloud.user_id or '')
+        if not owner_id:
+            return
+
+        # Device reports timezone offset in seconds via prop 5.17; fall back to HA timezone offset.
+        tz_val = self.props.get('pet_feeder_costom.timezone')
+        if isinstance(tz_val, bool) or not isinstance(tz_val, (int, float)):
+            tz_val = self.props.get('prop.5.17')
+        if not isinstance(tz_val, bool) and isinstance(tz_val, (int, float)):
+            tz_offset = int(tz_val)
+        else:
+            tz_offset = int((dt.now().utcoffset() or timedelta()).total_seconds())
+
+        now_utc = dt.now(timezone.utc)
+        device_date = (now_utc + timedelta(seconds=tz_offset)).date()
+        midnight_ts = int(
+            datetime(device_date.year, device_date.month, device_date.day, tzinfo=timezone.utc).timestamp()
+        ) - tz_offset
+
+        attrs = {}
+        live_success = False
+
+        if 'eaten_today' in apis:
+            try:
+                res = await self.cloud.async_request_api(
+                    'eco/pet-feeder-new/petFeederEventApi/getHasEatRecord',
+                    {
+                        'userId': owner_id,
+                        'deviceId': str(self.did),
+                        'timeZoneOffSetSeconds': tz_offset,
+                        'accessKey': MIHOME_IOS_ACCESS_KEY,
+                        'startTime': midnight_ts,
+                    },
+                ) or {}
+            except Exception as exc:
+                self.log.warning('Got pet feeder eaten_today failed: %s', exc)
+                res = {}
+            if isinstance(res, dict) and res.get('code', 0) == 0 and res.get('result') is not None:
+                try:
+                    attrs['eaten_today'] = int(res['result'])
+                    live_success = True
+                except (TypeError, ValueError):
+                    pass
+
+        home_id = self.info.get('home_id')
+        cached_consumables = self.data.get('_pet_feeder_consumables')
+        last_consumables = self.data.get('_pet_feeder_consumables_at')
+        if 'desiccant' in apis and home_id and (
+            not last_consumables
+            or (now_utc - last_consumables) >= timedelta(hours=PET_FEEDER_CONSUMABLES_INTERVAL_HOURS)
+        ):
+            try:
+                home_id_int = int(home_id)
+                owner_id_int = int(owner_id)
+            except (TypeError, ValueError):
+                home_id_int = owner_id_int = None
+            if home_id_int is not None and owner_id_int is not None:
+                try:
+                    c_res = await self.cloud.async_request_api(
+                        'v2/home/standard_consumable_items',
+                        {
+                            'home_id': home_id_int,
+                            'owner_id': owner_id_int,
+                            'dids': [],
+                            'accessKey': MIHOME_IOS_ACCESS_KEY,
+                            'filter_ignore': True,
+                        },
+                    ) or {}
+                except Exception as exc:
+                    self.log.warning('Got pet feeder consumables failed: %s', exc)
+                    c_res = {}
+                result = c_res.get('result') if isinstance(c_res, dict) and c_res.get('code', 0) == 0 else None
+                if isinstance(result, dict):
+                    parsed = {}
+                    for item in result.get('items') or []:
+                        if not isinstance(item, dict):
+                            continue
+                        for dev in item.get('consumes_data') or []:
+                            if not isinstance(dev, dict) or str(dev.get('did')) != str(self.did):
+                                continue
+                            for detail in dev.get('details') or []:
+                                if not isinstance(detail, dict) or detail.get('prop') != 'prop.6.1':
+                                    continue
+                                if (val := detail.get('value')) is not None:
+                                    try:
+                                        parsed['desiccant.desiccant_left_level'] = int(val)
+                                    except (TypeError, ValueError):
+                                        pass
+                                if (hrs := detail.get('left_time')) is not None:
+                                    try:
+                                        parsed['desiccant.desiccant_left_time'] = round(float(hrs) / 24)
+                                    except (TypeError, ValueError):
+                                        pass
+                    if parsed:
+                        cached_consumables = parsed
+                        self.data['_pet_feeder_consumables'] = cached_consumables
+                        self.data['_pet_feeder_consumables_at'] = now_utc
+                        live_success = True
+        if 'desiccant' in apis and cached_consumables and (live_success or self.available):
+            attrs.update(cached_consumables)
+
+        if attrs:
+            if live_success:
+                self.available = True
+                self.data['updated'] = dt.now()
+            self.props.update(attrs)
             self.dispatch(self.decode_attrs(attrs))
         return attrs
 

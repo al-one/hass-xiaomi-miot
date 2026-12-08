@@ -515,12 +515,24 @@ class MiotService(MiotSpecInstance):
     def extend_specs(self, properties: list, actions: list):
         for p in properties:
             iid = int(p.get('iid') or 0)
+            old_desc = None
             if old := self.properties.get(iid):
                 self.spec.services_properties.pop(old.full_name, None)
+                old_desc = old.description
                 p = {**old.raw, **p}
             prop = MiotProperty(p, self)
             if not prop.name:
                 continue
+            if (
+                old_desc
+                and prop.description
+                and prop.description != old_desc
+                and (prop.friendly_desc or '').strip().lower() in {
+                    old_desc.strip().lower(),
+                    prop.name.replace('_', ' ').lower(),
+                }
+            ):
+                prop.friendly_desc = prop.description
             self.properties[prop.iid] = prop
             self.spec.specs[prop.unique_prop] = prop
         for a in actions:
