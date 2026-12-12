@@ -389,7 +389,7 @@ class MiotCloud(micloud.MiCloud):
                 )
             self.attrs['timeouts'] = 0
         except asyncio.TimeoutError as exc:
-            self._manual_scene_cloud_status(False)
+            self._manual_scene_cloud_status(api, False)
             if raise_timeout:
                 raise exc
             self.attrs.setdefault('timeouts', 0)
@@ -401,7 +401,7 @@ class MiotCloud(micloud.MiCloud):
             return None
         except (aiohttp.ClientConnectionError, requests.exceptions.ConnectionError,
                 requests.exceptions.Timeout):
-            self._manual_scene_cloud_status(False)
+            self._manual_scene_cloud_status(api, False)
             raise
         except (TypeError, ValueError) as exc:
             rdt = None
@@ -421,10 +421,14 @@ class MiotCloud(micloud.MiCloud):
                 fun = _LOGGER.info if rdt else _LOGGER.warning
                 fun('Request xiaomi api: %s %s failed, response: %s', api, data, rsp, exc_info=err)
         if isinstance(rdt, dict) and type(rdt.get('code')) is int and rdt['code'] == 0:
-            self._manual_scene_cloud_status(True)
+            self._manual_scene_cloud_status(api, True)
         return rdt
 
-    def _manual_scene_cloud_status(self, available):
+    def _manual_scene_cloud_status(self, api, available):
+        # A single home cannot determine account health. Alternating failed
+        # and successful list reads would otherwise requeue their own refresh.
+        if api == f'{MANUAL_SCENE_API}/GetManualSceneList':
+            return
         entry = getattr(self, 'hass_entry', None)
         manager = getattr(entry, 'manual_scenes', None) if entry is not None else None
         if manager is not None:
@@ -628,53 +632,15 @@ class MiotCloud(micloud.MiCloud):
         rdt = await self.async_request_api(api, data, debug=False, timeout=20) or {}
         if not isinstance(rdt, dict):
             raise MiCloudException('Xiaomi manual scene response is invalid')
-        if self.is_token_expired(rdt):
+        # A message fragment alone must never replay a side-effecting request.
+        code = rdt.get('code')
+        if type(code) is int and code in (2, 3) and rdt.get('result') is None:
             if await self.async_check_auth(notify=True):
                 rdt = await self.async_request_api(api, data, debug=False, timeout=20) or {}
         if (not isinstance(rdt, dict) or type(rdt.get('code')) is not int
                 or rdt['code'] != 0 or 'error' in rdt or 'result' not in rdt):
-            raise MiCloudException(
-                'Xiaomi manual scene request failed: '
-                + str(rdt.get('code') if isinstance(rdt, dict) else 'invalid response')
-            )
+            raise MiCloudException('Xiaomi manual scene request failed')
         return rdt['result']
-
-    async def async_get_manual_scenes(self):
-        scenes = []
-        for home in await self.async_get_homerooms():
-            if not isinstance(home, dict):
-                continue
-            try:
-                home_id = manual_scene_id(home.get('id'))
-                owner_uid = manual_scene_id(home.get('uid', self.user_id))
-            except MiCloudException:
-                continue
-            try:
-                result = await self.async_get_manual_scene_home({
-                    'home_id': home_id, 'owner_uid': owner_uid,
-                })
-            except MiCloudException as exc:
-                _LOGGER.warning(
-                    'Unable to get Xiaomi Home manual scenes for %s: %s',
-                    home.get('name') or 'unnamed home',
-                    exc,
-                )
-                continue
-            records = {}
-            conflicts = set()
-            for scene in result:
-                try:
-                    scene = normalize_manual_scene(
-                        scene, home_id, owner_uid, home.get('name'),
-                    )
-                except MiCloudException:
-                    continue
-                key = scene['scene_id']
-                if key in records and records[key] != scene:
-                    conflicts.add(key)
-                records[key] = scene
-            scenes.extend(scene for key, scene in records.items() if key not in conflicts)
-        return scenes
 
     async def async_run_manual_scene(self, scene):
         data = {

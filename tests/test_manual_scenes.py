@@ -1,78 +1,60 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.xiaomi_miot import DOMAIN
-from custom_components.xiaomi_miot.button import (
-    ManualSceneButton,
-    _manual_scene_button_names,
-)
+from custom_components.xiaomi_miot.button import ManualSceneButton
+from custom_components.xiaomi_miot.core.manual_scenes import ManualScenes, manual_scene_button_names
 from custom_components.xiaomi_miot.core.xiaomi_cloud import MiCloudException, MiotCloud
 
 
-async def test_get_manual_scenes_from_all_homes():
-    cloud = MiotCloud.__new__(MiotCloud)
+@pytest.fixture
+async def scenes(hass):
+    cloud = MiotCloud(hass, 'demo', 'synthetic', 'cn')
     cloud.user_id = '1000'
-    cloud.async_get_homerooms = AsyncMock(return_value=[
+    cloud.async_get_manual_scene_homes = AsyncMock(return_value=[
         {'id': '1', 'uid': '1000', 'name': 'Home'},
+    ])
+    cloud._async_request_manual_scene_api = AsyncMock(return_value=[
+        {'scene_id': 11, 'scene_name': 'Sleep'},
+    ])
+    manager = ManualScenes(SimpleNamespace(
+        id='synthetic', hass=hass, cloud=cloud, get_config=lambda key, default=None: default,
+    ))
+    manager._store = SimpleNamespace(async_load=AsyncMock(return_value=None), async_save=AsyncMock())
+    yield manager, cloud
+    await manager.async_close()
+
+
+@pytest.mark.parametrize('failed', [True, False])
+async def test_scene_lists_use_each_home_owner_and_isolate_failures(scenes, failed):
+    manager, cloud = scenes
+    cloud.async_get_manual_scene_homes.return_value.append(
         {'id': '2', 'uid': '2000', 'name': 'Shared home'},
-    ])
-    cloud._async_request_manual_scene_api = AsyncMock(side_effect=[
-        [{'scene_id': 11, 'scene_name': 'Sleep'}],
+    )
+    request = cloud._async_request_manual_scene_api
+    request.side_effect = [
+        MiCloudException('failed') if failed else request.return_value,
         [{'scene_id': '22', 'scene_name': 'Work', 'room_id': '3'}],
-    ])
-
-    scenes = await cloud.async_get_manual_scenes()
-
-    assert scenes == [
-        {
-            'scene_id': '11',
-            'scene_name': 'Sleep',
-            'home_id': '1',
-            'home_name': 'Home',
-            'owner_uid': '1000',
-        },
-        {
-            'scene_id': '22',
-            'scene_name': 'Work',
-            'room_id': '3',
-            'home_id': '2',
-            'home_name': 'Shared home',
-            'owner_uid': '2000',
-        },
     ]
-
-
-async def test_get_manual_scenes_skips_failed_home():
-    cloud = MiotCloud.__new__(MiotCloud)
-    cloud.user_id = '1000'
-    cloud.async_get_homerooms = AsyncMock(return_value=[
-        {'id': '1', 'uid': '1000', 'name': 'Unavailable home'},
-        {'id': '2', 'uid': '1000', 'name': 'Available home'},
-    ])
-    cloud._async_request_manual_scene_api = AsyncMock(side_effect=[
-        MiCloudException('request failed'),
-        [{'scene_id': '22', 'scene_name': 'Work'}],
-    ])
-
-    scenes = await cloud.async_get_manual_scenes()
-
-    assert scenes == [{
-        'scene_id': '22',
-        'scene_name': 'Work',
-        'home_id': '2',
-        'home_name': 'Available home',
-        'owner_uid': '1000',
-    }]
+    await manager.async_start()
+    await manager._task
+    assert (('1', '11') in manager.scenes) is not failed
+    assert manager.get_scene(('2', '22')) == {
+        'home_id': '2', 'owner_uid': '2000', 'home_name': 'Shared home',
+        'scene_id': '22', 'scene_name': 'Work', 'room_id': '3',
+    }
+    request.assert_any_await('GetManualSceneList', {
+        'home_id': '2', 'owner_uid': '2000', 'source': 'zkp', 'get_type': 2,
+    })
 
 
 async def test_manual_scene_api_requires_zero_code():
     cloud = MiotCloud.__new__(MiotCloud)
-    cloud.is_token_expired = lambda result: False
     cloud.async_request_api = AsyncMock(return_value={'code': 0, 'result': []})
 
     assert await cloud._async_request_manual_scene_api('method', {}) == []
@@ -96,6 +78,19 @@ async def test_manual_scene_auth_refresh_retries_only_a_rejected_request(authori
             await cloud._async_request_manual_scene_api('NewRunScene', {})
     cloud.async_check_auth.assert_awaited_once_with(notify=True)
     assert cloud.async_request_api.await_count == 1 + int(authorized)
+
+
+@pytest.mark.parametrize('response', [
+    {'message': 'auth err'}, {'code': 3, 'result': True}, {'code': -1, 'message': None},
+])
+async def test_ambiguous_auth_response_never_replays_scene(response):
+    cloud = MiotCloud.__new__(MiotCloud)
+    cloud.async_request_api = AsyncMock(return_value=response)
+    cloud.async_check_auth = AsyncMock(return_value=True)
+    with pytest.raises(MiCloudException):
+        await cloud.async_run_manual_scene({'owner_uid': '1000', 'scene_id': '11'})
+    cloud.async_check_auth.assert_not_awaited()
+    cloud.async_request_api.assert_awaited_once()
 
 
 async def test_run_manual_scene_uses_scene_owner_and_scope():
@@ -122,33 +117,21 @@ async def test_run_manual_scene_uses_scene_owner_and_scope():
     )
 
 
-async def test_manual_scene_buttons_share_one_device():
-    cloud = SimpleNamespace(
-        unique_id='1000-cn-xiaomiio',
-        async_run_manual_scene=AsyncMock(return_value=True),
-    )
-    first = ManualSceneButton(cloud, {
-        'owner_uid': '1000',
-        'scene_id': '11',
-        'scene_name': 'Sleep',
-        'home_id': '1',
-        'home_name': 'Home',
-    }, 'Sleep')
-    second = ManualSceneButton(cloud, {
-        'owner_uid': '1000',
-        'scene_id': '22',
-        'scene_name': 'Work',
-        'home_id': '1',
-        'home_name': 'Home',
-    }, 'Work')
-
-    assert first.device_info['identifiers'] == second.device_info['identifiers']
-    assert first.device_info['identifiers'] == {
-        (DOMAIN, '1000-cn-xiaomiio-manual-scenes')
+async def test_manual_scene_buttons_share_one_device(scenes):
+    manager, cloud = scenes
+    cloud._async_request_manual_scene_api.return_value.append({'scene_id': '22', 'scene_name': 'Work'})
+    await manager.async_start()
+    await manager._task
+    first, second = [ManualSceneButton(cloud, scene, manager.name(key), manager)
+                     for key, scene in manager.scenes.items()]
+    assert first.device_info['identifiers'] == second.device_info['identifiers'] == {
+        (DOMAIN, f'{cloud.unique_id}-manual-scenes'),
     }
-
+    cloud._async_request_manual_scene_api.return_value = True
     await first.async_press()
-    cloud.async_run_manual_scene.assert_awaited_once_with(first.scene)
+    cloud._async_request_manual_scene_api.assert_awaited_with('NewRunScene', {
+        'home_id': '1', 'owner_uid': '1000', 'scene_id': '11', 'scene_type': 2,
+    })
 
 
 def test_manual_scene_button_names_disambiguate_homes():
@@ -160,7 +143,7 @@ def test_manual_scene_button_names_disambiguate_homes():
         {'scene_id': '55', 'scene_name': 'Away', 'home_id': '5', 'home_name': 'Family'},
     ]
 
-    assert _manual_scene_button_names(scenes) == [
+    assert manual_scene_button_names(scenes) == [
         '1 Sleep',
         '2 Sleep',
         'Home Work 3-33',
@@ -169,62 +152,46 @@ def test_manual_scene_button_names_disambiguate_homes():
     ]
 
 
-async def test_manual_scene_button_reports_failed_execution():
-    cloud = SimpleNamespace(
-        unique_id='1000-cn-xiaomiio',
-        async_run_manual_scene=AsyncMock(return_value=False),
-    )
-    button = ManualSceneButton(cloud, {
-        'owner_uid': '1000',
-        'scene_id': '11',
-        'scene_name': 'Sleep',
-        'home_id': '1',
-        'home_name': 'Home',
-    }, 'Sleep')
-
-    with pytest.raises(HomeAssistantError):
+@pytest.mark.parametrize('outcome,key', [
+    (False, 'scene_failed'), (MiCloudException('unconfirmed'), 'scene_result_unknown'),
+])
+async def test_button_reports_failure_without_replaying(scenes, outcome, key):
+    manager, cloud = scenes
+    await manager.async_start()
+    await manager._task
+    button = ManualSceneButton(cloud, manager.get_scene(('1', '11')), 'Sleep', manager)
+    cloud.async_run_manual_scene = AsyncMock(side_effect=[outcome])
+    with pytest.raises(HomeAssistantError) as err:
         await button.async_press()
-
-
-async def test_manual_scene_button_reports_cloud_error():
-    cloud = SimpleNamespace(
-        unique_id='1000-cn-xiaomiio',
-        async_run_manual_scene=AsyncMock(
-            side_effect=MiCloudException('request failed')
-        ),
-    )
-    button = ManualSceneButton(cloud, {
-        'owner_uid': '1000',
-        'scene_id': '11',
-        'scene_name': 'Sleep',
-        'home_id': '1',
-        'home_name': 'Home',
-    }, 'Sleep')
-
-    with pytest.raises(HomeAssistantError, match='Sleep'):
-        await button.async_press()
+    assert err.value.translation_key == key
+    cloud.async_run_manual_scene.assert_awaited_once()
 
 
 @pytest.mark.parametrize('response', [None, [], ['bad'], 'bad', {'code': 0}, {'code': -1}])
 async def test_manual_scene_api_rejects_malformed_responses(response):
     cloud = MiotCloud.__new__(MiotCloud)
-    cloud.is_token_expired = lambda result: False
     cloud.async_request_api = AsyncMock(return_value=response)
     with pytest.raises(MiCloudException):
         await cloud._async_request_manual_scene_api('method', {})
 
 
-async def test_scene_discovery_refetches_and_skips_malformed_entries():
-    cloud = MiotCloud.__new__(MiotCloud)
-    cloud.user_id = '1000'
-    cloud.async_get_homerooms = AsyncMock(return_value=[None, {'id': '1'}])
-    cloud._async_request_manual_scene_api = AsyncMock(side_effect=[
-        [None, {'scene_id': 'bad', 'scene_name': []}, {'scene_id': '11', 'scene_name': 'Sleep'}],
-        [{'scene_id': '22', 'scene_name': 'Work'}],
-    ])
-    assert [scene['scene_id'] for scene in await cloud.async_get_manual_scenes()] == ['11']
-    assert [scene['scene_id'] for scene in await cloud.async_get_manual_scenes()] == ['22']
-    assert cloud._async_request_manual_scene_api.await_count == 2
+@pytest.mark.parametrize('bad', [
+    [None], [{'scene_id': True, 'scene_name': 'Invalid'}],
+    [{'scene_id': '11', 'scene_name': []}],
+    [{'scene_id': '11', 'scene_name': 'Wrong home', 'home_id': '2'}],
+    [{'scene_id': '12', 'scene_name': 'Wrong owner', 'owner_uid': '2000'}],
+    [{'scene_id': '13', 'scene_name': 'One'}, {'scene_id': '13', 'scene_name': 'Different'}],
+])
+async def test_malformed_home_is_not_partially_accepted_and_recovers(scenes, bad):
+    manager, cloud = scenes
+    valid = {'scene_id': '14', 'scene_name': 'Valid'}
+    cloud._async_request_manual_scene_api.side_effect = [[valid, *bad], [valid, valid]]
+    await manager.async_start()
+    await manager._task
+    assert not manager.scenes
+    manager.request_refresh()
+    await manager._task
+    assert set(manager.scenes) == {('1', '14')}
 
 
 @pytest.mark.parametrize('response', [
@@ -233,7 +200,6 @@ async def test_scene_discovery_refetches_and_skips_malformed_entries():
 ])
 async def test_manual_scene_api_rejects_ambiguous_success_envelopes(response):
     cloud = MiotCloud.__new__(MiotCloud)
-    cloud.is_token_expired = lambda result: False
     cloud.async_request_api = AsyncMock(return_value=response)
     with pytest.raises(MiCloudException):
         await cloud._async_request_manual_scene_api('NewRunScene', {})
@@ -260,22 +226,6 @@ async def test_manual_scene_invalid_execution_identity_is_not_sent(field, value)
     with pytest.raises(MiCloudException):
         await cloud.async_run_manual_scene(scene)
     cloud._async_request_manual_scene_api.assert_not_awaited()
-
-
-async def test_manual_scene_discovery_rejects_conflicting_scope_and_duplicate_ids():
-    cloud = MiotCloud.__new__(MiotCloud)
-    cloud.user_id = '1000'
-    cloud.async_get_homerooms = AsyncMock(return_value=[{'id': '1'}])
-    cloud._async_request_manual_scene_api = AsyncMock(return_value=[
-        {'scene_id': True, 'scene_name': 'Invalid'},
-        {'scene_id': '11', 'scene_name': 'Wrong home', 'home_id': '2'},
-        {'scene_id': '12', 'scene_name': 'Wrong owner', 'owner_uid': '2000'},
-        {'scene_id': '13', 'scene_name': 'One'},
-        {'scene_id': '13', 'scene_name': 'Different'},
-        {'scene_id': '14', 'scene_name': 'Valid'},
-        {'scene_id': '14', 'scene_name': 'Valid'},
-    ])
-    assert [s['scene_id'] for s in await cloud.async_get_manual_scenes()] == ['14']
 
 
 async def test_manual_scene_rejects_overlap_and_releases_guard_after_cancellation():
@@ -348,7 +298,6 @@ async def test_confirmed_empty_home_snapshot_is_valid_and_needs_no_device_poll()
 
 
 async def test_passive_status_recovery_uses_valid_existing_traffic(hass):
-    from unittest.mock import Mock
     cloud = MiotCloud(hass, 'demo', 'synthetic', 'cn')
     cloud.service_token = 'synthetic'
     manager = SimpleNamespace(cloud_status=Mock())
@@ -357,6 +306,17 @@ async def test_passive_status_recovery_uses_valid_existing_traffic(hass):
     assert await cloud.async_request_api('synthetic/read', {}, debug=False) is None
     await cloud.async_request_api('synthetic/read', {}, debug=False)
     assert [call.args for call in manager.cloud_status.call_args_list] == [(False,), (True,)]
+
+
+async def test_one_home_timeout_is_not_an_account_outage(hass):
+    cloud = MiotCloud(hass, 'demo', 'synthetic', 'cn')
+    cloud.service_token = 'synthetic'
+    manager = SimpleNamespace(cloud_status=Mock())
+    cloud.hass_entry = SimpleNamespace(manual_scenes=manager)
+    cloud.async_request_rc4_api = AsyncMock(side_effect=TimeoutError())
+    with pytest.raises(MiCloudException):
+        await cloud.async_get_manual_scene_home({'home_id': '1', 'owner_uid': '1000'})
+    manager.cloud_status.assert_not_called()
 
 
 async def test_scene_cancellation_is_not_swallowed_or_retried(hass):

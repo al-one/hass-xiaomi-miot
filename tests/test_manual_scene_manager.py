@@ -143,6 +143,49 @@ async def test_healthy_home_updates_independently_from_a_failed_home(managers):
     assert set(manager.scenes) == {KEY, ('2', '12')}
 
 
+async def test_unchanged_refresh_is_quiet_but_retries_a_failed_cache_write(managers):
+    manager, cloud = managers()
+    manager._store.async_save.side_effect = [OSError('disk busy'), None]
+    await manager.async_start()
+    await manager._task
+    with patch.object(manager, 'notify') as notify:
+        await refresh(manager)
+        await refresh(manager)
+        notify.assert_not_called()
+    assert manager._store.async_save.await_count == 2
+    assert cloud.async_get_manual_scene_home.await_count == 3
+
+
+async def test_cache_load_failure_does_not_replace_unread_homes_with_partial_data(managers):
+    manager, cloud = managers()
+    manager._store.async_load.side_effect = HomeAssistantError('cache unavailable')
+    cloud.async_get_manual_scene_homes.return_value = [HOME, {**HOME, 'id': '2'}]
+    cloud.async_get_manual_scene_home.side_effect = [[RECORD], MiCloudException('temporary')]
+    await manager.async_start()
+    await manager._task
+    assert set(manager.scenes) == {KEY}
+    manager._store.async_save.assert_not_awaited()
+    cloud.async_get_manual_scene_home.side_effect = None
+    await refresh(manager)
+    manager._store.async_save.assert_awaited_once()
+    assert set(manager.scenes) == {KEY, ('2', '11')}
+
+
+async def test_reordered_cloud_snapshot_matches_cache_without_write(managers):
+    records = [RECORD, {'scene_id': '22', 'scene_name': 'Work'}]
+    manager, cloud = managers(cached=cache(records))
+    cloud.async_get_manual_scene_homes.return_value = [{**HOME, 'name': 'Cached home'}]
+    cloud.async_get_manual_scene_home.return_value = list(reversed(records))
+    await manager.async_start()
+    await manager._task
+    assert manager.name(KEY) == 'Cached home Sleep'
+    manager._store.async_save.assert_not_awaited()
+    cloud.async_get_manual_scene_homes.return_value = []
+    await refresh(manager)
+    manager._store.async_save.assert_awaited_once_with({'account': cloud.unique_id, 'homes': []})
+    assert not manager.scenes
+
+
 @pytest.mark.parametrize('mode,values,expected', [
     ('include', ['1'], {KEY}), ('include', [1], {KEY}), ('include', [], set()),
     ('exclude', ['1'], set()), ('exclude', [], {KEY}),

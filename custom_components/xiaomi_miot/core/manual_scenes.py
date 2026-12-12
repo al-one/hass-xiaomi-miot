@@ -54,6 +54,8 @@ class ManualScenes:
         self._timer = None
         self._pending = False
         self._loaded = False
+        self._cache_dirty = False
+        self._cache_unreadable = False
         self._closed = False
         self._cloud_available = True  # No separate network probe is introduced.
         self._executions = {}
@@ -69,6 +71,10 @@ class ManualScenes:
     def scenes(self):
         return {key: dict(value) for key, value in self._scenes.items()}
 
+    @property
+    def scene_keys(self):
+        return self._scenes.keys()
+
     def get_scene(self, key):
         scene = self._scenes.get(key)
         return dict(scene) if scene else None
@@ -82,9 +88,14 @@ class ManualScenes:
 
     def notify(self):
         if not self._closed:
-            values = list(self._scenes.values())
-            self._names = dict(zip(self._scenes, manual_scene_button_names(values)))
             async_dispatcher_send(self.hass, self.signal)
+
+    def _set_scenes(self, scenes):
+        if self._scenes != scenes:
+            self._scenes = scenes
+            self._names = dict(zip(scenes, manual_scene_button_names(scenes.values())))
+            self._cache_dirty = True
+            self.notify()
 
     def cloud_status(self, available):
         """Passive feedback from the existing cloud traffic; no extra ping."""
@@ -126,38 +137,44 @@ class ManualScenes:
         )
         try:
             cached = await self._store.async_load()
-        except (OSError, ValueError):
+        except (HomeAssistantError, OSError, ValueError):
             cached = None
+            self._cache_dirty = self._cache_unreadable = True
             _LOGGER.debug('Manual scene cache unavailable')
         if self._closed:
             return
         if isinstance(cached, dict) and cached.get('account') == self._account:
-            homes = cached.get('homes')
-            if isinstance(homes, list):
-                conflicts = set()
-                for home in homes:
-                    try:
-                        home_id = manual_scene_id(home['home_id'])
-                        owner = manual_scene_id(home['owner_uid'])
-                        scoped = {'home_id': home_id, 'owner_uid': owner,
-                                  'home_name': (home.get('home_name')
-                                                if isinstance(home.get('home_name'), str) else '')}
-                        records = self._parse_scenes(scoped, home['scenes'])
-                    except (KeyError, TypeError, MiCloudException):
-                        continue
-                    if home_id in self._homes:
-                        old = {key: scene for key, scene in self._scenes.items() if key[0] == home_id}
-                        if self._homes[home_id] != scoped or old != records:
-                            conflicts.add(home_id)
-                    elif self._selected(home_id):
-                        self._homes[home_id] = scoped
-                        self._scenes.update(records)
-                for home_id in conflicts:
-                    self._homes.pop(home_id, None)
-                    self._scenes = {key: scene for key, scene in self._scenes.items() if key[0] != home_id}
+            self._restore_homes(cached.get('homes'))
         self._loaded = True
-        self.notify()
         self.request_refresh()
+
+    def _restore_homes(self, homes):
+        """Keep only selected homes with an unambiguous owner and scene list."""
+        if not isinstance(homes, list):
+            return
+        by_home = {}
+        conflicts = set()
+        for home in homes:
+            try:
+                home_id = manual_scene_id(home['home_id'])
+                if not self._selected(home_id):
+                    continue
+                scoped = {
+                    'home_id': home_id, 'owner_uid': manual_scene_id(home['owner_uid']),
+                    'home_name': home.get('home_name') if isinstance(home.get('home_name'), str) else '',
+                }
+                records = self._parse_scenes(scoped, home['scenes'])
+            except (KeyError, TypeError, MiCloudException):
+                continue
+            if home_id in by_home and (self._homes[home_id] != scoped or by_home[home_id] != records):
+                conflicts.add(home_id)
+            self._homes[home_id] = scoped
+            by_home[home_id] = records
+        for home_id in conflicts:
+            del self._homes[home_id], by_home[home_id]
+        self._set_scenes({key: scene for records in by_home.values() for key, scene in records.items()})
+        self._cache_dirty = len(by_home) != len(homes)
+
 
     def request_refresh(self):
         if not self.enabled or not self._loaded:
@@ -202,19 +219,22 @@ class ManualScenes:
             if self._selected(home_id):
                 selected[home_id] = item
         # A new authoritative scope revokes the old owner before any list I/O.
-        retained = {key: dict(scene, home_name=selected[key[0]]['home_name'])
-                    for key, scene in self._scenes.items()
-                    if key[0] in selected
-                    and scene['owner_uid'] == selected[key[0]]['owner_uid']}
-        if retained != self._scenes or selected != self._homes:
-            self._homes, self._scenes = selected, retained
-            self.notify()
+        if selected != self._homes:
+            retained = {key: dict(scene, home_name=selected[key[0]]['home_name'])
+                        for key, scene in self._scenes.items()
+                        if key[0] in selected
+                        and scene['owner_uid'] == selected[key[0]]['owner_uid']}
+            self._homes = selected
+            self._cache_dirty = True
+            self._set_scenes(retained)
         by_home = {home_id: {} for home_id in selected}
-        for key, scene in retained.items():
+        for key, scene in self._scenes.items():
             by_home[key[0]][key] = scene
         homes_to_read = iter(selected.items())
+        incomplete = False
 
         async def read_homes():
+            nonlocal incomplete
             for home_id, home in homes_to_read:
                 if not self.enabled:
                     return
@@ -222,6 +242,7 @@ class ManualScenes:
                     records = await self.cloud.async_get_manual_scene_home(home)
                     by_home[home_id] = self._parse_scenes(home, records)
                 except (MiCloudException, ClientError, OSError, TimeoutError, ValueError):
+                    incomplete = True
                     _LOGGER.debug('Manual scene home refresh unavailable; retaining scoped metadata')
 
         async with asyncio.TaskGroup() as group:
@@ -233,17 +254,21 @@ class ManualScenes:
         if not self.enabled:
             return
         updated = {key: scene for scenes in by_home.values() for key, scene in scenes.items()}
-        self._homes, self._scenes = selected, updated
-        self.notify()
+        self._set_scenes(updated)
+        # Never replace an unreadable cache with a partial snapshot.
+        if not self._cache_dirty or (self._cache_unreadable and incomplete):
+            return
         payload = {'account': self._account, 'homes': [
             {**home, 'scenes': list(by_home[home_id].values())}
             for home_id, home in selected.items()
         ]}
         try:
             await self._store.async_save(payload)
-        except (OSError, ValueError):
+        except (HomeAssistantError, OSError, ValueError):
             # In-memory empty homes remain authoritative even if saving fails.
             _LOGGER.debug('Manual scene cache save unavailable')
+        else:
+            self._cache_dirty = self._cache_unreadable = False
 
     async def async_execute(self, scene):
         return await self.cloud.async_run_manual_scene(scene)

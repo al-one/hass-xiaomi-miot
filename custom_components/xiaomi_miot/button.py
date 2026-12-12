@@ -8,7 +8,6 @@ from homeassistant.components.button import (
     ButtonEntity as BaseEntity,
 )
 from homeassistant.const import CONF_USERNAME
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntryType
@@ -25,8 +24,7 @@ from . import (
     async_setup_config_entry,
 )
 from .core.templates import template
-from .core.xiaomi_cloud import MiCloudException
-from .core.manual_scenes import manual_scene_button_names as _manual_scene_button_names, scene_key
+from .core.manual_scenes import scene_key
 from .core.utils import slugify_object_id
 
 _LOGGER = logging.getLogger(__name__)
@@ -49,16 +47,19 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
     task = None
     unloaded = False
 
-    async def synchronize():
-        scenes = manager.scenes
-        for key in list(entities):
-            if key not in scenes:
-                entity = entities.pop(key)
-                if entity.entity_id in platform.entities:
-                    await platform.async_remove_entity(entity.entity_id)
+    async def reconcile(scenes):
+        for key in entities.keys() - scenes.keys():
+            entity = entities.pop(key)
+            # A disabled button's old ID may now belong to a different entity.
+            if platform.entities.get(entity.entity_id) is entity:
+                await platform.async_remove_entity(entity.entity_id)
         registry = er.async_get(hass)
-        occupied = set(registry.entities) | set(hass.states.async_entity_ids())
-        added = []
+        reserved = set()
+
+        def occupied(entity_id):
+            return entity_id in reserved or registry.async_get(entity_id) or hass.states.get(entity_id)
+
+        added = {}
         for key, scene in sorted(scenes.items()):
             if key in entities:
                 continue
@@ -66,41 +67,40 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
             existing = registry.async_get_entity_id(ENTITY_DOMAIN, DOMAIN, entity.unique_id)
             if existing:
                 if registry.async_get(existing).config_entry_id != config_entry.entry_id:
-                    raise HomeAssistantError('Manual scene identity belongs to another entry')
+                    _LOGGER.warning('Skipping manual scene registered to another entry')
+                    continue
                 entity.entity_id = existing
             else:
                 base = entity.entity_id
-                if base in occupied:
+                if occupied(base):
                     digest = hashlib.sha256(entity.unique_id.encode()).hexdigest()[:12]
                     base = f'{base}_{digest}'
                 entity.entity_id = base
                 index = 2
-                while entity.entity_id in occupied:
+                while occupied(entity.entity_id):
                     entity.entity_id = f'{base}_{index}'
                     index += 1
-            entities[key] = entity
-            occupied.add(entity.entity_id)
-            added.append(entity)
+            reserved.add(entity.entity_id)
+            added[key] = entity
         if added:
-            # Await the real platform addition, then reconcile metadata again.
-            await platform.async_add_entities(added)
+            await platform.async_add_entities(added.values())
+            entities.update(added)
+
+    async def synchronize():
+        while not unloaded:
+            scenes = manager.scenes
+            await reconcile(scenes)
+            # Only loop for changes during registration, not for skipped IDs.
+            if scenes.keys() == manager.scene_keys:
+                return
 
     @callback
     def schedule():
         nonlocal task
-        if unloaded or set(entities) == set(manager.scenes):
+        if unloaded or entities.keys() == manager.scene_keys:
             return
         if task is None or task.done():
             task = hass.async_create_task(synchronize())
-            task.add_done_callback(completed)
-
-    @callback
-    def completed(done):
-        if not done.cancelled():
-            if done.exception():
-                _LOGGER.error('Manual scene entity synchronization failed')
-            else:
-                schedule()
 
     unsubscribe = async_dispatcher_connect(hass, manager.signal, schedule)
 
@@ -153,11 +153,8 @@ XEntity.CLS[ENTITY_DOMAIN] = ButtonEntity
 
 class ManualSceneButton(BaseEntity):
     _attr_has_entity_name = True
-    _attr_icon = 'mdi:play'
 
-    def __init__(self, cloud, scene, name, manager=None, version=None):
-        self.cloud = cloud
-        self.scene = scene
+    def __init__(self, cloud, scene, name, manager, version=None):
         self.manager = manager
         self._scene_key = scene_key(scene)
         self._attr_name = name
@@ -167,7 +164,6 @@ class ManualSceneButton(BaseEntity):
         )
         self._attr_device_info = {
             'identifiers': {(DOMAIN, f'{cloud.unique_id}-manual-scenes')},
-            'name': '米家场景手动控制',
             'translation_key': 'manual_scenes',
             'manufacturer': 'Xiaomi',
             'model': 'xiaomi_miot.scenes.manual_controls',
@@ -178,36 +174,31 @@ class ManualSceneButton(BaseEntity):
         self._attr_extra_state_attributes = {
             'home_name': scene.get('home_name') or None,
         }
-        if manager:
-            self.entity_id = ('button.xiaomi_miot_scenes_manual_controls_'
-                              f'{slugify_object_id(scene.get("home_name") or scene["home_id"])}_'
-                              f'{slugify_object_id(scene["scene_id"])}')
+        self.entity_id = ('button.xiaomi_miot_scenes_manual_controls_'
+                          f'{slugify_object_id(scene.get("home_name") or scene["home_id"])}_'
+                          f'{slugify_object_id(scene["scene_id"])}')
 
     @property
     def available(self):
-        return self.manager.route(self._scene_key) is not None if self.manager else True
+        return self.manager.route(self._scene_key) is not None
 
     @property
     def icon(self):
-        if not self.manager:
-            return self._attr_icon
         return {'cloud': 'mdi:cloud-outline', 'local': 'mdi:hub-outline'}.get(
             self.manager.route(self._scene_key), 'mdi:cloud-off-outline',
         )
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
-        if self.manager:
-            self.async_on_remove(async_dispatcher_connect(
-                self.hass, self.manager.signal, self._scene_updated,
-            ))
-            self._scene_updated()
+        self.async_on_remove(async_dispatcher_connect(
+            self.hass, self.manager.signal, self._scene_updated,
+        ))
+        self._scene_updated()
 
     @callback
     def _scene_updated(self):
         scene = self.manager.get_scene(self._scene_key)
         if scene:
-            self.scene = scene
             name = self.manager.name(self._scene_key)
             if self._attr_name != name:
                 self._attr_name = name
@@ -216,18 +207,7 @@ class ManualSceneButton(BaseEntity):
         self.async_write_ha_state()
 
     async def async_press(self):
-        if self.manager:
-            return await self.manager.async_run(self._scene_key)
-        try:
-            success = await self.cloud.async_run_manual_scene(self.scene)
-        except MiCloudException as exc:
-            raise HomeAssistantError(
-                f'Unable to run Xiaomi Home scene: {self.name}'
-            ) from exc
-        if not success:
-            raise HomeAssistantError(
-                f'Unable to run Xiaomi Home scene: {self.name}'
-            )
+        await self.manager.async_run(self._scene_key)
 
 
 class ButtonSubEntity(BaseEntity, BaseSubEntity):

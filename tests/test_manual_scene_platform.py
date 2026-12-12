@@ -154,6 +154,31 @@ async def test_confirmed_empty_removes_active_buttons_without_deleting_registry(
     assert hass.data['button'].get_entity(entity.entity_id) is None
 
 
+async def test_removing_disabled_scene_does_not_remove_new_user_of_its_id(hass, scene_platform):
+    config, manager, cloud = scene_platform()
+    registry = er.async_get(hass)
+    disabled = registry.async_get_or_create(
+        'button', DOMAIN, f'{cloud.unique_id}-manual-scene-1-11', config_entry=config,
+        disabled_by=er.RegistryEntryDisabler.USER, suggested_object_id='reused',
+    )
+    await ready(hass, config, manager)
+    registry.async_update_entity(disabled.entity_id, new_entity_id='button.disabled_scene')
+    other = {'scene_id': '22', 'scene_name': 'Other'}
+    registry.async_get_or_create(
+        'button', DOMAIN, f'{cloud.unique_id}-manual-scene-1-22', config_entry=config,
+        suggested_object_id='reused',
+    )
+    cloud.async_get_manual_scene_home.return_value = [
+        {'scene_id': '11', 'scene_name': 'Sleep'}, other,
+    ]
+    await refresh(hass, manager)
+    entity = hass.data['button'].get_entity(disabled.entity_id)
+    assert entity and entity.unique_id.endswith('-manual-scene-1-22')
+    cloud.async_get_manual_scene_home.return_value = [other]
+    await refresh(hass, manager)
+    assert hass.data['button'].get_entity(disabled.entity_id) is entity
+
+
 @pytest.mark.parametrize('hook', ['async_added_to_hass', 'async_prepare_to_add_to_hass'])
 @pytest.mark.parametrize('change', ['delete', 'replace', 'readd'])
 async def test_metadata_deleted_during_real_entity_addition_leaves_no_orphan(hass, scene_platform, hook, change):
@@ -189,7 +214,8 @@ async def test_metadata_deleted_during_real_entity_addition_leaves_no_orphan(has
         assert manager.scenes == {} and not active
     else:
         assert len(active) == 1
-        assert active[0].scene['scene_id'] == ('12' if change == 'replace' else '11')
+        scene_id = '12' if change == 'replace' else '11'
+        assert active[0].unique_id.endswith(f'-manual-scene-1-{scene_id}')
         assert active[0].name == 'Home Changed'
 
 
@@ -225,6 +251,26 @@ async def test_new_entity_ids_disambiguate_accounts_and_keep_home_information(ha
     assert len(entities) == 2 and len({entity.entity_id for entity in entities}) == 2
     assert all('manual_controls_home_11' in entity.entity_id for entity in entities)
     assert len({entity.device_id for entity in entities}) == 2
+
+
+async def test_registry_conflict_does_not_block_unrelated_scenes(hass, scene_platform):
+    config, manager, cloud = scene_platform()
+    other, _, _ = scene_platform(uid='2000', disabled=True)
+    registry = er.async_get(hass)
+    conflict = registry.async_get_or_create(
+        'button', DOMAIN, f'{cloud.unique_id}-manual-scene-1-22',
+        config_entry=other, suggested_object_id='foreign',
+    )
+    cloud.async_get_manual_scene_home.return_value.extend([
+        {'scene_id': '22', 'scene_name': 'Foreign'},
+        {'scene_id': '33', 'scene_name': 'Work'},
+    ])
+    await ready(hass, config, manager)
+    assert registry.async_get(conflict.entity_id).config_entry_id == other.entry_id
+    assert hass.data['button'].get_entity(conflict.entity_id) is None
+    assert {e.entity_id for e in hass.data['button'].entities} == {
+        f'button.xiaomi_miot_scenes_manual_controls_home_{sid}' for sid in ('11', '33')
+    }
 
 
 async def test_disabled_option_does_not_create_manual_scene_entities(hass, scene_platform):
