@@ -1994,6 +1994,7 @@
     {
       "iid": 2,
       "properties": [
+        {"iid": 7, "value-range": [10, 150, 10]},
         {"iid": 11, "description": "Bowl Abnormal Status"},
         {"iid": 13, "description": "Refill Due Status"},
         {"iid": 15, "description": "Bowl Heap Status"},
@@ -2001,12 +2002,19 @@
         {"iid": 26, "description": "Dispensing Status"},
         {"iid": 32, "description": "Low Intake Status"}
       ]
+    },
+    {
+      "iid": 5,
+      "properties": [
+        {"iid": 5, "description": "Low Intake Threshold", "value-range": [10, 90, 10]}
+      ]
     }
   ],
   "xiaomi.feeder.pi2001": [
     {
       "iid": 2,
       "properties": [
+        {"iid": 7, "value-range": [10, 150, 10]},
         {"iid": 22, "description": "Bowl Food Weight"}
       ]
     }
