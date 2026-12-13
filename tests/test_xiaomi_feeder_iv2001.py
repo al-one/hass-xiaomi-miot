@@ -13,6 +13,8 @@ from custom_components.xiaomi_miot import DOMAIN
 from custom_components.xiaomi_miot.binary_sensor import BinarySensorEntity
 from custom_components.xiaomi_miot.core.device_customizes import DEVICE_CUSTOMIZES
 from custom_components.xiaomi_miot.core.miot_spec import MiotSpec
+from custom_components.xiaomi_miot.core.templates import template
+from custom_components.xiaomi_miot.number import NumberEntity
 from custom_components.xiaomi_miot.sensor import SensorEntity
 
 
@@ -57,8 +59,9 @@ def _raw_feeder_spec(model_suffix="iv2001"):
                 "iid": 5,
                 "type": f"urn:miot-spec-v2:service:pet-feeder-costom:00007801:xiaomi-{model_suffix}:1",
                 "properties": [
+                    {"iid": 5, "type": f"urn:xiaomi-spec:property:food-intake-rate:00000005:xiaomi-{model_suffix}:1", "description": "Percentage of meals eaten", "format": "uint8", "access": ["read", "write", "notify"], "value-range": [10, 90, 1]},
                     {"iid": 9, "type": f"urn:miot-spec-v2:property:status:00000007:xiaomi-{model_suffix}:1", "description": "state of affairs", "format": "uint8", "access": ["notify"]},
-                    {"iid": 17, "type": f"urn:miot-spec-v2:property:timezone:00000001:xiaomi-{model_suffix}:1", "description": "Timezone", "format": "int32", "access": ["read", "notify"]},
+                    {"iid": 17, "type": f"urn:xiaomi-spec:property:device-timezone:0000000d:xiaomi-{model_suffix}:1", "description": "device-timezone", "format": "int32", "access": ["read", "notify"]},
                 ],
             },
             {
@@ -118,6 +121,24 @@ async def test_iv2001_selection_exclusions_and_battery_bool(feeder_device, mode)
     if mode != "cloud":
         assert bowl_entity.entity_id.endswith("_bowl_food_weight")
 
+    measure_conv = next(c for c in device.converters if c.domain == "number" and c.mi == "prop.2.7")
+    measure_entity = NumberEntity(device, measure_conv)
+    assert measure_entity.native_unit_of_measurement == "g"
+    assert measure_entity.device_class == "weight"
+    if mode != "cloud":
+        assert measure_entity.native_min_value == 10
+        assert measure_entity.native_max_value == 150
+        assert measure_entity.native_step == 10
+
+    intake_conv = next(c for c in device.converters if c.domain == "number" and c.mi == "prop.5.5")
+    intake_entity = NumberEntity(device, intake_conv)
+    assert intake_entity.native_unit_of_measurement == "%"
+    if mode != "cloud":
+        assert intake_entity.entity_id.endswith("_low_intake_threshold")
+        assert intake_entity.native_min_value == 10
+        assert intake_entity.native_max_value == 90
+        assert intake_entity.native_step == 10
+
     mapping = device.miot_mapping()
     mapped_props = {(v["siid"], v["piid"]) for v in mapping.values()}
     assert (2, 22) in mapped_props
@@ -145,9 +166,10 @@ async def test_pi2001_selects_bowl_weight_and_excludes_dead_props(feeder_device,
 async def test_iv2001_pet_feeder_cloud_updates_caches_and_isolates_errors(feeder_device):
     device = await feeder_device(MODEL_IV, mode="auto")
     device.info.data["did"] = "123456789"
+    device.__dict__.pop("did", None)
     device.info.data["uid"] = "10001"
     device.info.data["home_id"] = "20002"
-    device.props["prop.5.17"] = -10800
+    device.props["device_timezone-5-17"] = 28800
 
     calls = []
 
@@ -156,7 +178,7 @@ async def test_iv2001_pet_feeder_cloud_updates_caches_and_isolates_errors(feeder
         if api == "eco/pet-feeder-new/petFeederEventApi/getHasEatRecord":
             assert data["deviceId"] == "123456789"
             assert data["userId"] == "10001"
-            assert data["timeZoneOffSetSeconds"] == -10800
+            assert data["timeZoneOffSetSeconds"] == 28800
             return {"code": 0, "result": 42}
         if api == "v2/home/standard_consumable_items":
             assert data["home_id"] == 20002
@@ -213,3 +235,21 @@ async def test_iv2001_pet_feeder_cloud_updates_caches_and_isolates_errors(feeder
     calls.clear()
     await device.update_pet_feeder_cloud()
     assert "v2/home/standard_consumable_items" in calls
+
+
+@pytest.mark.parametrize(
+    ("raw_measure", "expected_portions"),
+    [
+        (None, 1),
+        (0, 1),
+        (1, 1),
+        (10, 1),
+        (20, 2),
+        (150, 15),
+        (200, 15),
+    ],
+)
+def test_pet_food_out_action_params_converts_grams_to_portions(hass, raw_measure, expected_portions):
+    tpl = DEVICE_CUSTOMIZES["xiaomi.feeder.*:pet_food_out"]["action_params"]
+    attrs = {} if raw_measure is None else {"target_feeding_measure-2-7": raw_measure}
+    assert template(tpl, hass).async_render({"attrs": attrs}) == expected_portions

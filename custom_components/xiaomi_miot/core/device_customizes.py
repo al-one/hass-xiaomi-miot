@@ -2477,7 +2477,8 @@ DEVICE_CUSTOMIZES = {
         'icon': 'mdi:water-off',
     },
     'xiaomi.feeder.*:pet_food_out': {
-        'action_params': '{{ [attrs.get("target_feeding_measure-2-7")|int(1), 1]|max }}',
+        # prop.2.7 is in grams (10-150 g, factory default 10 g); action 2.1 expects portions (1-15, ~10 g each).
+        'action_params': '{{ [[(attrs.get("target_feeding_measure-2-7")|int(10) / 10)|round|int, 1]|max, 15]|min }}',
         'icon': 'mdi:tray-arrow-down',
     },
     'xiaomi.feeder.*:weigh_manual_calibrate': {
@@ -2508,9 +2509,12 @@ DEVICE_CUSTOMIZES = {
         'icon': 'mdi:monitor-dashboard',
     },
     'xiaomi.feeder.*:target_feeding_measure': {
+        'device_class': 'weight',
+        'unit_of_measurement': 'g',
         'icon': 'mdi:counter',
     },
     'xiaomi.feeder.*:food_intake_rate': {
+        'unit_of_measurement': '%',
         'icon': 'mdi:percent',
     },
     'xiaomi.juicer.dems2': {
