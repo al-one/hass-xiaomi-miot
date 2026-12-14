@@ -123,6 +123,7 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
     _map_epoch = 0
     _map_auto_epoch = 0
     _map_auto_waiter = None
+    _map_tick_task = None
 
     def __init__(self, config: dict, miot_service: MiotService):
         super().__init__(miot_service, config=config, logger=_LOGGER)
@@ -253,7 +254,9 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
         if self._map_auto_waiter == token:
             return
         self._map_auto_waiter = token
-        self.hass.async_create_task(self._async_vacuum_map_tick(token))
+        self._map_tick_task = self.hass.async_create_background_task(
+            self._async_vacuum_map_tick(token), 'xiaomi_miot vacuum map tick',
+        )
 
     async def _async_vacuum_map_tick(self, token):
         try:
@@ -267,6 +270,10 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
     def _remove_vacuum_map(self):
         if self._map_stop:
             self._map_stop()
+            self._map_stop = None
+        if self._map_tick_task and not self._map_tick_task.done():
+            self._map_tick_task.cancel()
+        self._map_tick_task = None
         source = self._map_source
         self._map_source = None
         self._map_epoch += 1
@@ -299,8 +306,10 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
         epoch, auto_epoch = self._map_epoch, self._map_auto_epoch
 
         def can_publish():
-            return (self._map_source is source and self.available and self._map_epoch == epoch
-                    and self._map_auto_epoch == auto_epoch)
+            state = self.hass.states.get(self.entity_id)
+            working = self._map_working if state is None else state.state in _WORKING
+            return (self._map_source is source and self.available and working
+                    and self._map_epoch == epoch and self._map_auto_epoch == auto_epoch)
 
         key = self._vacuum_map_request()
         if self._map_data_key != key:
@@ -318,9 +327,9 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
                 source.failures = 0
             if monotonic() < max(source.retry_at, source.rate_limit_until):
                 return
-            task = source.task = self.hass.async_create_task(source.fetch(
+            task = source.task = self.hass.async_create_background_task(source.fetch(
                 key[0], key[1], self._map_interval.total_seconds(),
-            ))
+            ), 'xiaomi_miot vacuum map download')
             task.add_done_callback(source.release)
         generation = source.generation
         try:

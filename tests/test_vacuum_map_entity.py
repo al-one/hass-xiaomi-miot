@@ -70,6 +70,27 @@ async def test_paused_vacuum_does_not_publish_in_flight_result(hass):
     entity.async_write_ha_state.assert_not_called()
 
 
+async def test_state_machine_pause_discards_result_queued_before_callback(hass):
+    entity = make_entity(hass)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def fetch(*_):
+        entered.set()
+        await release.wait()
+        return {'position': {'x': 5, 'y': 6}}
+
+    entity._map_source.client.async_fetch = AsyncMock(side_effect=fetch)
+    entity._map_working = True
+    auto = asyncio.create_task(entity._async_refresh_vacuum_map())
+    await entered.wait()
+    # HA already stores the paused state, but the state-change callback is still queued.
+    hass.states.async_set('vacuum.test', 'paused')
+    release.set()
+    await auto
+    assert 'map_data' not in entity.extra_state_attributes
+    entity.async_write_ha_state.assert_not_called()
+
+
 async def test_removed_entity_discards_in_flight_result(hass):
     entity = make_entity(hass)
     entered = asyncio.Event()
@@ -87,13 +108,33 @@ async def test_removed_entity_discards_in_flight_result(hass):
     entity.async_write_ha_state.assert_not_called()
 
 
+async def test_map_refresh_does_not_block_startup(hass):
+    entity = make_entity(hass)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def fetch(*_):
+        entered.set()
+        await release.wait()
+        return {'position': {'x': 1, 'y': 2}}
+
+    entity._map_source.client.async_fetch = AsyncMock(side_effect=fetch)
+    entity._sync_vacuum_map_state('cleaning')
+    await asyncio.wait_for(hass.async_block_till_done(), 1)
+    assert entity._map_tick_task in hass._background_tasks
+    assert 'map_data' not in entity.extra_state_attributes
+    release.set()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert entity.extra_state_attributes['map_data'] == {'x': 1, 'y': 2}
+    entity._remove_vacuum_map()
+
+
 async def test_working_refreshes_and_leaving_work_stops(hass, freezer):
     entity = make_entity(hass)
     fetch = entity._map_source.client.async_fetch = AsyncMock(side_effect=[
         {'position': {'x': 0, 'y': 42}}, {'position': {'x': 5, 'y': 6}},
     ])
     entity._sync_vacuum_map_state('cleaning')
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert entity.extra_state_attributes['map_data'] == {'x': 0, 'y': 42}
     entity._state_attrs = {'battery': 80}
     assert entity.extra_state_attributes['map_data'] == {'x': 0, 'y': 42}
@@ -101,12 +142,12 @@ async def test_working_refreshes_and_leaving_work_stops(hass, freezer):
     entity._sync_vacuum_map_state('returning')
     freezer.tick(timedelta(seconds=10))
     async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert entity.extra_state_attributes['map_data'] == {'x': 5, 'y': 6}
     entity._sync_vacuum_map_state('docked')
     freezer.tick(timedelta(seconds=30))
     async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert fetch.await_count == 2
     assert entity.extra_state_attributes['map_data'] == {'x': 5, 'y': 6}
     entity._remove_vacuum_map()
@@ -117,7 +158,7 @@ async def test_stopping_clears_snapshot_when_cached_object_changes_or_is_invalid
     entity = make_entity(hass)
     fetch = entity._map_source.client.async_fetch = AsyncMock(return_value={'position': {'x': 1, 'y': 2}})
     entity._sync_vacuum_map_state('cleaning')
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert entity.extra_state_attributes['map_data'] == {'x': 1, 'y': 2}
     if property_valid:
         entity.device.props['vacuum_map.map_obj_name'] = '{"obj_name":"map-b"}'
@@ -154,7 +195,7 @@ async def test_parallel_automatic_refreshes_share_result(hass):
     await entered.wait()
     second._sync_vacuum_map_state('cleaning')
     release.set()
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     fetch.assert_awaited_once()
     assert first.extra_state_attributes['map_data'] == second.extra_state_attributes['map_data'] == {'x': 10, 'y': 20}
     first._remove_vacuum_map()

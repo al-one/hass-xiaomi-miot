@@ -169,15 +169,22 @@ async def test_denied_download_reissues_signed_url_once(transport, status, secon
     assert denied.closed
 
 
+def _asctime(seconds):
+    dt = datetime.fromtimestamp(seconds, timezone.utc)
+    return f"{dt:%a %b} {dt.day:2d} {dt:%H:%M:%S %Y}"
+
+
+@pytest.mark.parametrize("status", [429, 503])
 @pytest.mark.parametrize(("header", "seconds"), [
     ("17", 17.0),
     (format_datetime(datetime.fromtimestamp(NOW + 29, timezone.utc), usegmt=True), 29.0),
+    (_asctime(NOW + 29), 29.0),
     ("invalid", None),
 ])
-async def test_rate_limited_download_exposes_retry_after(transport, header, seconds):
+async def test_rate_limited_download_exposes_retry_after(transport, header, seconds, status):
     client, cloud, session, _, _ = transport
-    session.get.return_value = Download(429, headers={"Retry-After": header})
-    with pytest.raises(VacuumMapError, match="HTTP 429") as caught:
+    session.get.return_value = Download(status, headers={"Retry-After": header})
+    with pytest.raises(VacuumMapError, match=f"HTTP {status}") as caught:
         await client.async_fetch(cloud, OBJ_NAME)
     assert caught.value.retry_after == seconds
     assert cloud.async_request_api.await_count == session.get.call_count == 1

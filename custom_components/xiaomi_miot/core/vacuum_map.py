@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+from datetime import timezone
 from email.utils import parsedate_to_datetime
 import json
 import math
@@ -84,7 +85,8 @@ def _retry_after(value: str | None) -> float | None:
         else:
             date = parsedate_to_datetime(value)
             if date.tzinfo is None:
-                return None
+                # The obsolete asctime form carries no zone; RFC 7231 dates are UTC.
+                date = date.replace(tzinfo=timezone.utc)
             seconds = max(0.0, date.timestamp() - _epoch_now())
     except (ValueError, TypeError, OverflowError, OSError):
         return None
@@ -199,7 +201,7 @@ class VacuumMapClient:
                 if status in (401, 403):
                     return status, bytearray()
                 if status != 200:
-                    retry_after = _retry_after(response.headers.get("Retry-After")) if status == 429 else None
+                    retry_after = _retry_after(response.headers.get("Retry-After")) if status in (429, 503) else None
                     raise VacuumMapError(f"Vacuum map download: HTTP {status}", retry_after=retry_after)
                 if response.content_length is not None and response.content_length > _MAX_DOWNLOAD_BYTES:
                     raise VacuumMapError("Vacuum map download: body too large")
