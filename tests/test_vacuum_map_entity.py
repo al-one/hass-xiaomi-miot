@@ -29,7 +29,7 @@ def make_entity(hass, **overrides):
     )
     settings = {
         'vacuum_map_type': 'interim_file',
-        'vacuum_map_name': "{{ (attrs.get('vacuum_map.map_obj_name', '') | from_json({})).get('obj_name', '') }}",
+        'vacuum_map_name': "{{ (attrs['vacuum_map.map_obj_name'] | from_json).get('obj_name', '') }}",
         'vacuum_map_template': "{{ {'x': map_obj.position.x, 'y': map_obj.position.y} }}",
     }
     settings.update(overrides)
