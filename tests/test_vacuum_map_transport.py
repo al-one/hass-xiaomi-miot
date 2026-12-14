@@ -169,9 +169,13 @@ async def test_denied_download_reissues_signed_url_once(transport, status, secon
     assert denied.closed
 
 
+_WEEKDAYS = "Mon Tue Wed Thu Fri Sat Sun".split()
+_MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+
+
 def _asctime(seconds):
     dt = datetime.fromtimestamp(seconds, timezone.utc)
-    return f"{dt:%a %b} {dt.day:2d} {dt:%H:%M:%S %Y}"
+    return f"{_WEEKDAYS[dt.weekday()]} {_MONTHS[dt.month - 1]} {dt.day:2d} {dt:%H:%M:%S %Y}"
 
 
 @pytest.mark.parametrize("status", [429, 503])
