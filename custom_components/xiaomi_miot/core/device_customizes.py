@@ -2478,7 +2478,9 @@ DEVICE_CUSTOMIZES = {
     },
     'xiaomi.feeder.*:pet_food_out': {
         # prop.2.7 is in grams (10-150 g, factory default 10 g); action 2.1 expects portions (1-15, ~10 g each).
-        'action_params': '{{ [[(attrs.get("target_feeding_measure-2-7")|int(10) / 10)|round|int, 1]|max, 15]|min }}',
+        'action_params': [
+            '{{ [[(attrs.get("target_feeding_measure-2-7")|int(10) / 10)|round|int, 1]|max, 15]|min }}',
+        ],
         'icon': 'mdi:tray-arrow-down',
     },
     'xiaomi.feeder.*:weigh_manual_calibrate': {
