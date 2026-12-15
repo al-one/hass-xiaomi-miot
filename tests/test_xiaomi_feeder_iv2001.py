@@ -11,9 +11,9 @@ import pytest
 
 from custom_components.xiaomi_miot import DOMAIN
 from custom_components.xiaomi_miot.binary_sensor import BinarySensorEntity
+from custom_components.xiaomi_miot.button import ButtonEntity
 from custom_components.xiaomi_miot.core.device_customizes import DEVICE_CUSTOMIZES
 from custom_components.xiaomi_miot.core.miot_spec import MiotSpec
-from custom_components.xiaomi_miot.core.templates import template
 from custom_components.xiaomi_miot.number import NumberEntity
 from custom_components.xiaomi_miot.sensor import SensorEntity
 
@@ -237,6 +237,7 @@ async def test_iv2001_pet_feeder_cloud_updates_caches_and_isolates_errors(feeder
     assert "v2/home/standard_consumable_items" in calls
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("raw_measure", "expected_portions"),
     [
@@ -249,7 +250,16 @@ async def test_iv2001_pet_feeder_cloud_updates_caches_and_isolates_errors(feeder
         (200, 15),
     ],
 )
-def test_pet_food_out_action_params_converts_grams_to_portions(hass, raw_measure, expected_portions):
-    tpl = DEVICE_CUSTOMIZES["xiaomi.feeder.*:pet_food_out"]["action_params"]
-    attrs = {} if raw_measure is None else {"target_feeding_measure-2-7": raw_measure}
-    assert template(tpl, hass).async_render({"attrs": attrs}) == expected_portions
+async def test_pet_food_out_action_params_converts_grams_to_portions(
+    feeder_device, raw_measure, expected_portions
+):
+    device = await feeder_device(MODEL_IV, mode="auto")
+    if raw_measure is not None:
+        device.props["target_feeding_measure-2-7"] = raw_measure
+    device.async_write = AsyncMock()
+
+    conv = next(c for c in device.converters if c.domain == "button" and c.mi == "action.2.1")
+    button = ButtonEntity(device, conv)
+    await button.async_press()
+
+    device.async_write.assert_awaited_once_with({button.attr: [expected_portions]})
