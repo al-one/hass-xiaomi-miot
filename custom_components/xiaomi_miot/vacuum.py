@@ -322,6 +322,8 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
                 return
         else:
             if source.key != key:
+                if source.key is None or source.key[2:] != key[2:]:
+                    source.rate_limit_until = 0
                 source.key = key
                 source.retry_at = 0
                 source.failures = 0

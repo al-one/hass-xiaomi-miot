@@ -282,6 +282,24 @@ async def test_new_object_bypasses_failure_backoff_but_not_rate_limit(hass, monk
     entity._remove_vacuum_map()
 
 
+async def test_rate_limit_does_not_follow_cloud_scope_change(hass, monkeypatch):
+    clock = Mock(return_value=1000)
+    monkeypatch.setattr(vacuum, 'monotonic', clock)
+    entity = make_entity(hass)
+    fetch = entity._map_source.client.async_fetch = AsyncMock(side_effect=[
+        VacuumMapError('Download failed', retry_after=120),
+        {'position': {'x': 5, 'y': 6}},
+    ])
+    entity._map_working = True
+    await entity._async_refresh_vacuum_map()
+    clock.return_value = 1010
+    entity.device.cloud.default_server = 'de'
+    await entity._async_refresh_vacuum_map()
+    assert [call.args[1] for call in fetch.await_args_list] == ['map-a', 'map-a']
+    assert entity.extra_state_attributes['map_data'] == {'x': 5, 'y': 6}
+    entity._remove_vacuum_map()
+
+
 async def test_cloud_region_change_before_publication_discards_snapshot(hass):
     entity = make_entity(hass)
     entity._map_working = True
