@@ -359,6 +359,7 @@ XEntity.CLS[ENTITY_DOMAIN] = CameraEntity
 
 
 class MiotCameraEntity(MiotToggleEntity, BaseCameraEntity):
+    _entity_domain = ENTITY_DOMAIN
     _srv_stream = None
     _act_start_stream = None
     _act_stop_stream = None
@@ -728,7 +729,7 @@ class RobotMapCamera(MiotEntity, Camera):
     see vacuum.py), the actual rendered image is cloud-only: the
     manufacturer's map file is a blob on Xiaomi's cloud storage, readable
     only via a signed download URL + a decrypt algorithm with no local
-    equivalent (see core/vacuum_map.py's own docstring). The download+decrypt
+    equivalent (see core/vacuum_map_codec.py's own docstring). The download+decrypt
     itself is owned by Device.update_vacuum_map's own coordinator
     (self.device.vacuum_map_coordinator) - this entity only subscribes to it
     and reads the already-decoded `self.device.data['vacuum_map']`, rather

@@ -1,5 +1,5 @@
 """Renders decoded xiaomi.vacuum.ov42gl (H50 Pro) map JSON (see
-vacuum_map.py) to a PNG image. No Home Assistant imports - only
+vacuum_map_codec.py) to a PNG image. No Home Assistant imports - only
 Pillow, a core Home Assistant dependency already (used for camera
 snapshots/QR codes/etc across many integrations), so it doesn't need
 declaring separately in manifest.json.
@@ -13,7 +13,7 @@ below - no separate download per layer:
   - `fb_walls`: already-configured virtual walls (line segments)
 
 Colors and the coordinate math below were reverse-engineered from the real
-Xiaomi Home app's own map plugin (the same one vacuum_map.py's crypto came
+Xiaomi Home app's own map plugin (the same one vacuum_map_codec.py's crypto came
 from) so this renders close to the app's own visual style. The robot
 marker itself (map_assets/robot.png) is a plain generic dot drawn for this
 project, not the app's own icon - the app's icon is a proprietary asset

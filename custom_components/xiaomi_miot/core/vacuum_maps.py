@@ -29,7 +29,7 @@ this repo), not guessed from the spec's bare "string" format:
         ]}
 
 `obj_name` (both) is only useful for downloading the rendered map file (see
-core/vacuum_map.py) - not needed for listing/managing maps, so it's carried
+core/vacuum_map_codec.py) - not needed for listing/managing maps, so it's carried
 through unparsed rather than dropped, in case a future consumer wants it.
 """
 import json

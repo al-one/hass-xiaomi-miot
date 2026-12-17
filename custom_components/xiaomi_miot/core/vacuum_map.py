@@ -1,80 +1,217 @@
-"""Download and decrypt the map file uploaded to Xiaomi's cloud by the
-xiaomi.vacuum.ov42gl (H50 Pro) robot vacuum.
+"""Fetch and decode a Xiaomi vacuum map without retaining map content."""
 
-This model is manufactured by 3iRobotics, not Roborock/Dreame/Viomi, so its
-map format is unrelated to those and isn't recognized by the community's
-Xiaomi Cloud Map Extractor project. The pipeline was reverse-engineered from
-the vendor's own Xiaomi Home Android app for interoperability (its React
-Native plugin bundle for this specific robot, running on a rooted emulator,
-signed into a real account): download an encrypted JSON envelope -> base64
--> AES-128-CBC decrypt (fixed IV, key derived only from the device's own
-model string and `did`, no account/session secret needed) -> zlib inflate ->
-JSON.
-
-This module intentionally stops at the decoded JSON - it doesn't render
-anything. `Device.update_vacuum_map`/`Device.vacuum_map_property` (in
-device.py) call `decrypt_map_payload` and stash the result on
-`Device.data['vacuum_map']` on their own polling schedule; a future camera
-entity (or any other consumer) only needs to read that dict - the decoded
-JSON has `map_data`/`map_room_info` (the room/wall grid, base64+zlib, 1 byte
-per pixel), `fb_regions`/`fb_walls` (restricted zones/virtual walls),
-`position` (robot pose) and `paths` (cleaning trail), all already used
-elsewhere in this integration's own zone/room logic where applicable.
-"""
+import asyncio
 import base64
-import hashlib
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 import json
+import math
+import re
+from time import time as _epoch_now
 import zlib
 
-from cryptography.hazmat.primitives import padding as sympad
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar
+from homeassistant.core import HomeAssistant
+from yarl import URL
 
-# Cloud endpoint that resolves a map `obj_name` (e.g. "<uid>/<did>/0") into a
-# temporary signed download URL. The generic `/v2/home/get_interim_file_url`
-# rejects this device ("invalid config for fds"); the `_pro` suffix is the
-# one that actually works for it.
-MAP_FILE_URL_API = '/v2/home/get_interim_file_url_pro'
+from .xiaomi_cloud import CloudSid, MiotCloud
 
-# Hardcoded in the plugin's own JS (its CryptoAes module), identical for
-# every device sharing this plugin - not specific to any one robot.
-MAP_AES_IV = b'ABCDEF1234123412'
-
-
-def _aes_cbc_decrypt(ciphertext: bytes, key: bytes) -> bytes:
-    decryptor = Cipher(algorithms.AES(key), modes.CBC(MAP_AES_IV)).decryptor()
-    padded = decryptor.update(ciphertext) + decryptor.finalize()
-    unpadder = sympad.PKCS7(128).unpadder()
-    return unpadder.update(padded) + unpadder.finalize()
+_SIGNING_API = '/v2/home/get_interim_file_url_pro'
+_FDS_AUTHORITY = re.compile(r"[a-z0-9-]+\.fds\.api\.xiaomi\.com(?::443)?", re.ASCII | re.IGNORECASE)
+_EXPIRY_MARGIN = 10
+_MAX_DOWNLOAD_BYTES = 4 * 1024 * 1024
+_MAX_JSON_BYTES = 16 * 1024 * 1024
+_CHUNK_BYTES = 64 * 1024
+_SIGNING_TIMEOUT = 15
+_DOWNLOAD_TIMEOUT = ClientTimeout(total=15)
 
 
-def _aes_cbc_encrypt(plaintext: bytes, key: bytes) -> bytes:
-    padder = sympad.PKCS7(128).padder()
-    padded = padder.update(plaintext) + padder.finalize()
-    encryptor = Cipher(algorithms.AES(key), modes.CBC(MAP_AES_IV)).encryptor()
-    return encryptor.update(padded) + encryptor.finalize()
+class VacuumMapError(Exception):
+    """A transport failure whose message is safe to log or show to the user."""
+
+    def __init__(self, message: str, *, retry_after: float | None = None):
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
-def derive_map_key(model: str, did: str) -> bytes:
-    """AES_MODEL = model.slice(-16); key = MD5(AES-CBC-encrypt(AES_MODEL +
-    did, key=AES_MODEL, iv=MAP_AES_IV)). Only the device's own `model` and
-    `did` are involved - no account/session secret - so this is safe to
-    derive from `Device.model`/`Device.did`, already available for any
-    entity of this integration."""
-    model_key = model[-16:].encode('utf8')
-    original_work = model_key + did.encode('utf8')
-    encrypted = _aes_cbc_encrypt(original_work, model_key)
-    return hashlib.md5(encrypted).digest()
+def _fds_url(value: object) -> URL:
+    if isinstance(value, str) and value and not any(ord(c) <= 32 or ord(c) == 127 for c in value):
+        try:
+            # Do not requote or normalize a signed path or query.
+            url = URL(value, encoded=True)
+            if (
+                url.scheme == "https"
+                and _FDS_AUTHORITY.fullmatch(url.raw_authority)
+                and url.raw_path != "/"
+                and "#" not in value
+            ):
+                return url
+        except ValueError:
+            pass
+    raise VacuumMapError("Vacuum map signing returned an unsafe URL")
 
 
-def decrypt_map_payload(raw_bytes: bytes, model: str, did: str) -> dict:
-    """`raw_bytes` is the exact content served by MAP_FILE_URL_API's signed
-    download URL: `{"version": 2, "data": "<base64>"}`. Returns the decoded
-    map JSON - see the module docstring above for the fields it carries."""
-    envelope = json.loads(raw_bytes)
-    if envelope.get('version') != 2:
-        raise ValueError(f'unsupported map envelope version: {envelope.get("version")}')
-    ciphertext = base64.b64decode(envelope['data'])
-    key = derive_map_key(model, did)
-    plain = _aes_cbc_decrypt(ciphertext, key)
-    inflated = zlib.decompress(plain)
-    return json.loads(inflated)
+def _signed_download(response: object) -> tuple[URL, float]:
+    code = response.get("code") if isinstance(response, dict) else None
+    if type(code) is not int or code != 0:
+        raise VacuumMapError("Vacuum map signing failed")
+    result = response.get("result")
+    if not isinstance(result, dict) or result.get("method", "GET") != "GET":
+        raise VacuumMapError("Vacuum map signing returned invalid metadata")
+    url = _fds_url(result.get("url"))
+    expiry = result.get("expires_time")
+    try:
+        if isinstance(expiry, bool):
+            raise ValueError
+        expiry = float(expiry)
+    except (TypeError, ValueError, OverflowError):
+        raise VacuumMapError("Vacuum map signing returned invalid expiry") from None
+    if not math.isfinite(expiry):
+        raise VacuumMapError("Vacuum map signing returned invalid expiry")
+    if expiry >= 100_000_000_000:  # Epoch milliseconds, rather than seconds.
+        expiry /= 1000
+    if expiry <= _epoch_now():
+        raise VacuumMapError("Vacuum map signing returned an expired URL")
+    return url, expiry
+
+
+def _retry_after(value: str | None) -> float | None:
+    if not value:
+        return None
+    value = value.strip()
+    try:
+        if value.isascii() and value.isdecimal():
+            seconds = float(value)
+        else:
+            date = parsedate_to_datetime(value)
+            if date.tzinfo is None:
+                # The obsolete asctime form carries no zone; RFC 7231 dates are UTC.
+                date = date.replace(tzinfo=timezone.utc)
+            seconds = max(0.0, date.timestamp() - _epoch_now())
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
+    return seconds if math.isfinite(seconds) else None
+
+
+def _decode_map(data: bytearray) -> dict:
+    try:
+        compressed = base64.b64decode(data.strip(), validate=True)
+        inflater = zlib.decompressobj()
+        raw = inflater.decompress(compressed, _MAX_JSON_BYTES + 1)
+        if len(raw) > _MAX_JSON_BYTES:
+            raise VacuumMapError("Vacuum map decode: JSON too large")
+        if not inflater.eof or inflater.unused_data:
+            raise VacuumMapError("Vacuum map decode: invalid zlib stream")
+        decoded = json.loads(raw)
+    except (ValueError, zlib.error, RecursionError):
+        raise VacuumMapError("Vacuum map decode: invalid payload") from None
+    if not isinstance(decoded, dict):
+        raise VacuumMapError("Vacuum map decode: expected a JSON object")
+    return decoded
+
+
+def vacuum_map_cloud_scope(cloud: MiotCloud) -> tuple[str, str]:
+    """Snapshot the region and account of a mutable cloud session."""
+    return cloud.default_server, str(cloud.user_id or cloud.username or '')
+
+
+class VacuumMapClient:
+    """Cache only the signed URL; callers serialize fetches for one device."""
+
+    def __init__(self, hass: HomeAssistant):
+        self._hass = hass
+        self._cached: tuple[tuple, URL, float] | None = None
+        self._generation = 0
+
+    def clear(self) -> None:
+        """Invalidate the cached URL, including any signature request in flight."""
+        self._cached = None
+        self._generation += 1
+
+    @staticmethod
+    def _key(cloud: MiotCloud, obj_name: str) -> tuple:
+        return cloud, *vacuum_map_cloud_scope(cloud), obj_name
+
+    async def async_fetch(self, cloud: MiotCloud, obj_name: str) -> dict:
+        """Download fresh map data, re-signing once if access is denied."""
+        if cloud is None or cloud.sid != CloudSid.XIAOMIIO:
+            self.clear()
+            raise VacuumMapError("Vacuum map signing requires xiaomiio cloud")
+        if not isinstance(obj_name, str) or not obj_name.strip():
+            self.clear()
+            raise VacuumMapError("Vacuum map signing requires an object name")
+
+        generation = self._generation
+        key = self._key(cloud, obj_name)
+
+        def check_scope():
+            if vacuum_map_cloud_scope(cloud) != key[1:3]:
+                self._cached = None
+                raise VacuumMapError("Vacuum map cloud scope changed")
+
+        for attempt in range(2):
+            cached = self._cached
+            if (
+                cached and cached[0][0] is cloud and cached[0][1:] == key[1:]
+                and cached[2] > _epoch_now() + _EXPIRY_MARGIN
+            ):
+                _, url, _ = cached
+            else:
+                self._cached = None
+                try:
+                    async with asyncio.timeout(_SIGNING_TIMEOUT):
+                        response = await cloud.async_request_api(
+                            _SIGNING_API, {"obj_name": obj_name}, method="POST",
+                            debug=False, timeout=_SIGNING_TIMEOUT, raise_timeout=True,
+                        )
+                except TimeoutError:
+                    raise VacuumMapError("Vacuum map signing request timed out") from None
+                except Exception:
+                    # Cloud errors can carry request or response details.
+                    raise VacuumMapError("Vacuum map signing request failed") from None
+                check_scope()
+                url, expiry = _signed_download(response)
+                if generation == self._generation:
+                    self._cached = (key, url, expiry)
+
+            status, body = await self._async_download(url)
+            check_scope()
+            if status not in (401, 403):
+                result = await self._hass.async_add_executor_job(_decode_map, body)
+                check_scope()
+                return result
+            self._cached = None
+            if attempt:
+                raise VacuumMapError(f"Vacuum map download: HTTP {status}")
+
+    async def _async_download(self, url: URL) -> tuple[int, bytearray]:
+        try:
+            # A short-lived session sends no account credentials and cannot
+            # retain server cookies or survive a device reload.
+            async with (
+                ClientSession(
+                    cookie_jar=DummyCookieJar(),
+                    trust_env=False,
+                    auto_decompress=False,
+                    headers={"Accept-Encoding": "identity", "Cache-Control": "no-cache"},
+                ) as session,
+                session.get(url, allow_redirects=False, timeout=_DOWNLOAD_TIMEOUT) as response,
+            ):
+                status = response.status
+                if status in (401, 403):
+                    return status, bytearray()
+                if status != 200:
+                    retry_after = _retry_after(response.headers.get("Retry-After")) if status in (429, 503) else None
+                    raise VacuumMapError(f"Vacuum map download: HTTP {status}", retry_after=retry_after)
+                if response.content_length is not None and response.content_length > _MAX_DOWNLOAD_BYTES:
+                    raise VacuumMapError("Vacuum map download: body too large")
+                body = bytearray()
+                async for chunk in response.content.iter_chunked(_CHUNK_BYTES):
+                    if len(body) + len(chunk) > _MAX_DOWNLOAD_BYTES:
+                        raise VacuumMapError("Vacuum map download: body too large")
+                    body.extend(chunk)
+                return status, body
+        except TimeoutError:
+            raise VacuumMapError("Vacuum map download timed out") from None
+        except (ClientError, ValueError, OSError):
+            raise VacuumMapError("Vacuum map download failed") from None

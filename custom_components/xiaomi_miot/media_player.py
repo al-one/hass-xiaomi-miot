@@ -1,6 +1,7 @@
 """Support for Xiaomi WiFi speakers."""
+import asyncio
 import logging
-import requests
+import aiohttp
 import hashlib
 import hmac
 import time
@@ -8,7 +9,6 @@ import json
 import re
 import voluptuous as vol
 from datetime import timedelta
-from functools import partial
 from urllib.parse import urlencode, urlparse, parse_qsl
 
 from homeassistant.const import (
@@ -29,10 +29,14 @@ from homeassistant.components.media_player.browse_media import (
     async_process_play_media_url,
     BrowseMedia,
 )
-from homeassistant.components.homekit.const import EVENT_HOMEKIT_TV_REMOTE_KEY_PRESSED
+try:
+    from homeassistant.components.homekit.const import EVENT_HOMEKIT_TV_REMOTE_KEY_PRESSED
+except ImportError:  # HomeKit optional dependencies may not be installed
+    EVENT_HOMEKIT_TV_REMOTE_KEY_PRESSED = 'homekit_tv_remote_key_pressed'
 from homeassistant.core import HassJob
 from homeassistant.util.dt import utcnow
 from homeassistant.helpers.event import async_track_point_in_utc_time
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 import homeassistant.helpers.config_validation as cv
 
 from . import (
@@ -59,6 +63,9 @@ from .core.miot_spec import (
 _LOGGER = logging.getLogger(__name__)
 DATA_KEY = f'{ENTITY_DOMAIN}.{DOMAIN}'
 SCAN_INTERVAL = timedelta(seconds=30)
+RE_CJK = re.compile(r'[\u4e00-\u9fff]')
+MITV_API_TIMEOUT = 5
+MITV_POLL_TIMEOUT = 3
 
 SERVICE_TO_METHOD = {
     'intelligent_speaker': {
@@ -332,6 +339,7 @@ class BaseMediaPlayerEntity(MediaPlayerEntity, MiotEntityInterface, BaseEntity):
 
 
 class MiotMediaPlayerEntity(MiotEntity, BaseMediaPlayerEntity):
+    _entity_domain = ENTITY_DOMAIN
     def __init__(self, config: dict, miot_service: MiotService):
         super().__init__(miot_service, config=config, logger=_LOGGER)
         BaseMediaPlayerEntity.__init__(self, miot_service)
@@ -559,7 +567,7 @@ class MiotMediaPlayerEntity(MiotEntity, BaseMediaPlayerEntity):
 
         # e.g. audio/mpeg, but also keeps backward compatibility with old enum keys
         if media_type.startswith('audio/') or media_type in {'audio', 'music', 'voice', 'mp3', 'tts'}:
-            return await self.async_play_music(media_id)
+            return await self.async_play_music(media_id, announce=kwargs.get("announce", False))
 
         api = 'https://api2.mina.mi.com/remote/ubus'
         dat = {
@@ -575,6 +583,7 @@ class MiotMediaPlayerEntity(MiotEntity, BaseMediaPlayerEntity):
     async def async_play_music(self, media_id, audio_id='1582971365183456177', id='355454500', **kwargs):
         if not (aid := self.xiaoai_id):
             return
+
         music = {
             "payload": {
                 "audio_type": "MUSIC",
@@ -611,6 +620,19 @@ class MiotMediaPlayerEntity(MiotEntity, BaseMediaPlayerEntity):
         rdt = await self.xiaoai_cloud.async_request_api(api, data=dat, method='POST') or {}
         logger = rdt.get('code') and self.logger.warning or self.logger.info
         logger('%s: Play Music: %s', self.name_model, [dat, rdt])
+
+        # if this is a TTS announce message
+        if kwargs.get('announce'):
+            loop_dat = {
+                'deviceId': aid,
+                'path': 'mediaplayer',
+                'method': 'player_set_loop',
+                'message': json.dumps({'type': 2, 'media': 'common'}),
+            }
+
+            rdt = await self.xiaoai_cloud.async_request_api(api, data=loop_dat, method='POST') or {}
+            logger = rdt.get('code') and self.logger.warning or self.logger.info
+            logger('%s: Play Music: %s', self.name_model, [loop_dat, rdt])
 
     async def async_intelligent_speaker(self, text, execute=False, silent=False, **kwargs):
         if srv := self._intelligent_speaker:
@@ -657,6 +679,7 @@ class MitvMediaPlayerEntity(MiotMediaPlayerEntity):
         self._host = self._config.get(CONF_HOST) or ''
         self._api_key = '881fd5a8c94b4945b46527b07eca2431'
         self._hmac_key = '2840d5f0d078472dbc5fb78e39da123e'
+        self._mitv_6095_state = True
         self._state_attrs['6095_state'] = True
         self._keycode_actions = {
             'power': 'turn_off',
@@ -691,7 +714,7 @@ class MitvMediaPlayerEntity(MiotMediaPlayerEntity):
     @property
     def mitv_name(self):
         nam = self.device_info.get('name', '')
-        if not re.match(r'[^x00-xff]', nam):
+        if not nam or not RE_CJK.search(nam):
             nam = None
         nam = self.custom_config('television_name') or nam
         if not nam:
@@ -757,16 +780,27 @@ class MitvMediaPlayerEntity(MiotMediaPlayerEntity):
             unsub()
 
     async def async_update(self):
-        await super().async_update()
-        if not self._available:
-            return
+        prev_6095 = self._mitv_6095_state
+        base_task = asyncio.create_task(super().async_update())
+        probe_task = asyncio.create_task(self.async_probe_mitv_screen())
+        try:
+            await base_task
+        except BaseException:
+            probe_task.cancel()
+            try:
+                await probe_task
+            except BaseException:
+                pass
+            raise
+        try:
+            rdt = await probe_task
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.logger.warning('%s: Failed to update mitv screen: %s', self.name_model, exc)
+            rdt = {}
+        rdt = rdt or {}
         adt = {}
-        pms = self.with_opaque({
-            'action': 'capturescreen',
-            'compressrate': self.custom_config_integer('screenshot_compress') or 50,
-        })
-        prev_6095 = self._state_attrs.get('6095_state')
-        rdt = await self.async_request_mitv_api('controller', params=pms)
         if 'url' in rdt:
             url = rdt.get('url', '')
             pms = urlparse(url).query
@@ -784,13 +818,25 @@ class MitvMediaPlayerEntity(MiotMediaPlayerEntity):
                 'app_current': f'{self._attr_app_name} - {self._attr_app_id}',
                 'app_page': rdt.get('clz'),
             })
+        self._state_attrs['6095_state'] = self._mitv_6095_state
         self._state_attrs.update(adt)
 
-        if prev_6095 != self._state_attrs.get('6095_state'):
+        if prev_6095 != self._mitv_6095_state:
             await self.async_update_apps()
 
+    async def async_probe_mitv_screen(self):
+        pms = self.with_opaque({
+            'action': 'capturescreen',
+            'compressrate': self.custom_config_integer('screenshot_compress') or 50,
+        })
+        return await self.async_request_mitv_api(
+            'controller',
+            params=pms,
+            timeout=MITV_POLL_TIMEOUT,
+        )
+
     async def async_update_apps(self):
-        if not self._state_attrs.get('6095_state', True):
+        if not self._mitv_6095_state:
             return
         pms = {
             'action': 'getinstalledapp',
@@ -823,7 +869,12 @@ class MitvMediaPlayerEntity(MiotMediaPlayerEntity):
     @property
     def state(self):
         sta = super().state
-        if not self.cloud_only and not self._local_state and not self._state_attrs.get('6095_state'):
+        local_state = self.device._local_state if self.device else self._local_state
+        if (
+            not self.cloud_only
+            and local_state is not True
+            and not self._mitv_6095_state
+        ):
             sta = MediaPlayerState.OFF
         if self._speaker_mode_switch and self.custom_config_bool('turn_off_screen'):
             if self._speaker_mode_switch.from_device(self.device):
@@ -831,14 +882,15 @@ class MitvMediaPlayerEntity(MiotMediaPlayerEntity):
         return sta
 
     async def async_turn_on(self):
-        if self._local_state and self._state_attrs.get('6095_state'):
+        local_state = self.device._local_state if self.device else self._local_state
+        if local_state and self._mitv_6095_state:
             # tv is on
             pass
         elif self._speaker_mode_switch:
             await self.async_set_property(self._speaker_mode_switch, False)
         elif xai := self.bind_xiaoai:
             nam = self.mitv_name
-            txt = f'{nam}亮屏' if self._local_state else f'打开{nam}'
+            txt = f'{nam}亮屏' if local_state else f'打开{nam}'
             await self.hass.services.async_call(DOMAIN, 'intelligent_speaker', {
                 'entity_id': xai.entity_id,
                 'text': txt,
@@ -963,34 +1015,67 @@ class MitvMediaPlayerEntity(MiotMediaPlayerEntity):
     def mitv_api_path(self, path=''):
         return f'http://{self._host}:6095/{path.lstrip("/")}'
 
-    def request_mitv_api(self, path, **kwargs):
-        kwargs.setdefault('timeout', 5)
-        req = None
-        try:
-            req = requests.get(self.mitv_api_path(path), **kwargs)
-            rdt = json.loads(req.content or '{}') or {}
-            self._state_attrs['6095_state'] = True
-            if 'success' not in rdt.get('msg', ''):
-                self.logger.warning('%s: Request mitv api error: %s', self.name_model, req.text)
-        except requests.exceptions.RequestException as exc:
-            rdt = {}
-            if self._state_attrs.get('6095_state'):
-                log = self.logger.info if 'NewConnectionError' in f'{exc}' else self.logger.warning
-                log('%s: Request mitv api error: %s', self.name_model, exc)
-            self._state_attrs['6095_state'] = False
-        except json.decoder.JSONDecodeError:
-            rdt = {}
-            if req:
-                self.logger.warning('%s: Invalid response data: %s with %s', req.content, kwargs)
-        return rdt.get('data') or {}
+    def set_mitv_6095_state(self, state):
+        prev = self._mitv_6095_state
+        self._mitv_6095_state = state
+        self._state_attrs['6095_state'] = state
+        props = getattr(self.device, 'props', None)
+        if isinstance(props, dict):
+            props['6095_state'] = state
+        if not prev and state and self.device:
+            self.device._local_backoff_until = 0
+
+    @staticmethod
+    def clean_mitv_params(params):
+        if params is None:
+            return None
+        items = params.items() if isinstance(params, dict) else params
+        clean = []
+        for key, value in items:
+            if value is None:
+                continue
+            if isinstance(value, (bool, int, float)):
+                value = str(value)
+            clean.append((key, value))
+        return clean or None
 
     async def async_request_mitv_api(self, path, **kwargs):
-        return await self.hass.async_add_executor_job(
-            partial(self.request_mitv_api, path, **kwargs)
-        )
+        timeout = kwargs.pop('timeout', MITV_API_TIMEOUT)
+        params = kwargs.pop('params', None)
+        log_kwargs = {'timeout': timeout, 'params': params, **kwargs}
+        if not self._host:
+            if self._mitv_6095_state:
+                self.logger.info('%s: Mitv host is not configured', self.name_model)
+            self.set_mitv_6095_state(False)
+            return {}
+        session = async_get_clientsession(self.hass)
+        raw = b''
+        try:
+            async with session.get(
+                self.mitv_api_path(path),
+                params=self.clean_mitv_params(params),
+                timeout=aiohttp.ClientTimeout(total=timeout),
+                **kwargs,
+            ) as req:
+                raw = await req.read()
+            rdt = json.loads(raw or b'{}') or {}
+            self.set_mitv_6095_state(True)
+            if 'success' not in rdt.get('msg', ''):
+                self.logger.warning('%s: Request mitv api error: %s', self.name_model, raw)
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+            rdt = {}
+            if self._mitv_6095_state:
+                log = self.logger.info if isinstance(exc, aiohttp.ClientConnectorError) else self.logger.warning
+                log('%s: Request mitv api error: %s', self.name_model, exc)
+            self.set_mitv_6095_state(False)
+        except json.decoder.JSONDecodeError:
+            rdt = {}
+            self.logger.warning('%s: Invalid response data: %s with %s', self.name_model, raw, log_kwargs)
+        return rdt.get('data') or {}
 
 
 class MiirMediaPlayerEntity(MiirToggleEntity, MediaPlayerEntity):
+    _entity_domain = ENTITY_DOMAIN
     def __init__(self, config: dict, miot_service: MiotService):
         super().__init__(miot_service, config=config, logger=_LOGGER)
 

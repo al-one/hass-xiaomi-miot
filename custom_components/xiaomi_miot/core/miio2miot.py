@@ -54,15 +54,20 @@ class Miio2MiotHelper:
         self.miio_props = list(dict(zip(self.miio_props, self.miio_props)).keys())
         return self.miio_props
 
-    async def async_get_miio_props(self, device):
+    async def async_get_miio_props(self, device, tries=None, timeout=None):
         dic = {}
+        send_kwargs = {}
+        if tries is not None:
+            send_kwargs['tries'] = tries
+        if timeout is not None:
+            send_kwargs['timeout'] = timeout
         if not self.config.get('without_props'):
             try:
                 num = int(self.config.get('chunk_properties'))
             except (TypeError, ValueError):
                 num = None
             try:
-                vls = await device.async_get_prop(self.miio_props, max_properties=num)
+                vls = await device.async_get_prop(self.miio_props, max_properties=num, **send_kwargs)
                 dic.update(dict(zip(self.miio_props, vls)))
             except (DeviceException, OSError) as exc:
                 if is_offline_exception(exc):
@@ -76,7 +81,7 @@ class Miio2MiotHelper:
                     time.sleep(dly)
                 pms = c.get('params', [])
                 try:
-                    vls = await device.async_send(c['method'], pms)
+                    vls = await device.async_send(c['method'], pms, **send_kwargs)
                 except (DeviceException, OSError, TypeError, UnboundLocalError) as exc:
                     if is_offline_exception(exc):
                         raise exc
@@ -109,11 +114,11 @@ class Miio2MiotHelper:
         _LOGGER.debug('%s: Got miio props for miot: %s', self.model, dic)
         return dic
 
-    async def async_get_miot_props(self, device, mapping: dict = None):
+    async def async_get_miot_props(self, device, mapping: dict = None, tries=None, timeout=None):
         if mapping is None:
             mapping = device.mapping or {}
         rls = []
-        if dic := await self.async_get_miio_props(device):
+        if dic := await self.async_get_miio_props(device, tries=tries, timeout=timeout):
             for k, v in mapping.items():
                 u = MiotSpec.unique_prop(v, valid=True)
                 c = self.specs.get(u, {})

@@ -1,8 +1,10 @@
 """Support for Xiaomi vacuums."""
-import logging
 import asyncio
 import json
+import logging
 from datetime import timedelta
+from math import isfinite
+from time import monotonic
 
 from homeassistant.components.vacuum import (  # noqa: F401
     DOMAIN as ENTITY_DOMAIN,
@@ -14,9 +16,11 @@ from homeassistant.components.switch import SwitchEntity
 from homeassistant.components.select import SelectEntity
 from homeassistant.components.time import TimeEntity
 from homeassistant.components.sensor import SensorEntity
-from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError, TemplateError
+from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers.template import Template
 
 from . import (
     DOMAIN,
@@ -76,12 +80,57 @@ from .core.vacuum_area_sweep import (
     area_sweep_payload,
 )
 from .core.converters import FAULT_LABELS, BASE_STATION_MODE_LABELS
+from .core.vacuum_map import VacuumMapClient, VacuumMapError, vacuum_map_cloud_scope
 
 _LOGGER = logging.getLogger(__name__)
 DATA_KEY = f'{ENTITY_DOMAIN}.{DOMAIN}'
 SCAN_INTERVAL = timedelta(seconds=60)
 
 SERVICE_TO_METHOD = {}
+
+_WORKING = {VacuumActivity.CLEANING, VacuumActivity.RETURNING}
+
+
+class _VacuumMapSource:
+    """Share a single download and retry schedule across a device's vacuum entities."""
+
+    def __init__(self, hass):
+        self.client = VacuumMapClient(hass)
+        self.users = 0
+        self.task = None
+        self.key = None
+        self.generation = 0
+        self.retry_at = 0
+        self.rate_limit_until = 0
+        self.failures = 0
+
+    def clear(self):
+        self.client.clear()
+        if self.task and not self.task.done():
+            self.task.cancel()
+        self.generation += 1
+        self.retry_at = 0
+        self.failures = 0
+
+    def release(self, task):
+        if self.task is task:
+            self.task = None
+
+    async def fetch(self, cloud, name, retry_interval):
+        try:
+            result = await self.client.async_fetch(cloud, name)
+        except VacuumMapError as exc:
+            self.failures += 1
+            delay = min(300, retry_interval * 2 ** min(self.failures, 8))
+            now = monotonic()
+            self.retry_at = now + delay
+            if exc.retry_after is not None:
+                self.rate_limit_until = now + exc.retry_after
+            _LOGGER.debug('Vacuum map refresh failed: %s', exc)
+            return None
+        self.failures = 0
+        self.retry_at = 0
+        return result
 
 
 async def async_setup_entry(hass, config_entry, async_add_entities):
@@ -121,7 +170,15 @@ async def async_setup_platform(hass, config, async_add_entities, discovery_info=
 
 
 class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
+    _entity_domain = ENTITY_DOMAIN
     _attr_activity = None
+    _map_source = None
+    _map_data = None
+    _map_data_key = None
+    _map_epoch = 0
+    _map_auto_epoch = 0
+    _map_auto_waiter = None
+    _map_tick_task = None
 
     def __init__(self, config: dict, miot_service: MiotService):
         super().__init__(miot_service, config=config, logger=_LOGGER)
@@ -172,6 +229,198 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
             self._supported_features |= VacuumEntityFeature.LOCATE
         self._supported_features |= VacuumEntityFeature.SEND_COMMAND
 
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        if not self._setup_vacuum_map():
+            return
+        self.async_on_remove(self._remove_vacuum_map)
+        self.async_on_remove(async_track_state_change_event(
+            self.hass, [self.entity_id], self._vacuum_map_state_changed,
+        ))
+        if state := self.hass.states.get(self.entity_id):
+            self._sync_vacuum_map_state(state.state)
+
+    def _setup_vacuum_map(self):
+        if self.custom_config('vacuum_map_type') != 'interim_file':
+            return False
+        name = self.custom_config('vacuum_map_name')
+        output = self.custom_config('vacuum_map_template')
+        if not all(isinstance(tpl, str) and tpl.strip() for tpl in (name, output)):
+            _LOGGER.warning('Vacuum map requires both name and output templates')
+            return False
+        self._map_name = Template(name, self.hass)
+        self._map_output = Template(output, self.hass)
+        try:
+            value = self.custom_config('vacuum_map_interval', 10)
+            if isinstance(value, bool):
+                raise ValueError
+            interval = float(value)
+            if not isfinite(interval) or interval < 0:
+                raise ValueError
+            self._map_interval = timedelta(seconds=interval)
+            if interval and self._map_interval < timedelta(seconds=1):
+                raise ValueError
+        except (TypeError, ValueError, OverflowError):
+            _LOGGER.warning('Invalid vacuum_map_interval; map refresh disabled')
+            return False
+        if not self._map_interval:
+            return False
+        if not (source := getattr(self.device, '_vacuum_map_source', None)):
+            source = self.device._vacuum_map_source = _VacuumMapSource(self.hass)
+        self._map_source = source
+        source.users += 1
+        self._map_stop = None
+        self._map_working = False
+        return True
+
+    @callback
+    def _vacuum_map_state_changed(self, event):
+        state = event.data['new_state']
+        self._sync_vacuum_map_state(state.state if state is not None else 'unavailable')
+
+    @callback
+    def _sync_vacuum_map_state(self, state):
+        if self._map_source is None:
+            return
+        working = state in _WORKING and bool(self._map_interval)
+        if working != self._map_working:
+            self._map_working = working
+            self._map_auto_epoch += 1
+            if working:
+                self._publish_vacuum_map(None)
+                self._map_stop = async_track_time_interval(
+                    self.hass, self._vacuum_map_tick, self._map_interval, cancel_on_shutdown=True,
+                )
+                self._vacuum_map_tick()
+            elif self._map_stop:
+                self._map_stop()
+                self._map_stop = None
+        if state == 'unavailable':
+            self._map_epoch += 1
+            if self._map_source.users == 1:
+                self._map_source.clear()
+            self._publish_vacuum_map(None)
+        elif not working and self._map_data is not None and self._map_data_key != self._vacuum_map_request():
+            self._publish_vacuum_map(None)
+
+    @callback
+    def _vacuum_map_tick(self, _now=None):
+        token = (self._map_epoch, self._map_auto_epoch)
+        if self._map_auto_waiter == token:
+            return
+        self._map_auto_waiter = token
+        self._map_tick_task = self.hass.async_create_background_task(
+            self._async_vacuum_map_tick(token), 'xiaomi_miot vacuum map tick',
+        )
+
+    async def _async_vacuum_map_tick(self, token):
+        try:
+            if token == (self._map_epoch, self._map_auto_epoch):
+                await self._async_refresh_vacuum_map()
+        finally:
+            if self._map_auto_waiter == token:
+                self._map_auto_waiter = None
+
+    @callback
+    def _remove_vacuum_map(self):
+        if self._map_stop:
+            self._map_stop()
+            self._map_stop = None
+        if self._map_tick_task and not self._map_tick_task.done():
+            self._map_tick_task.cancel()
+        self._map_tick_task = None
+        source = self._map_source
+        self._map_source = None
+        self._map_epoch += 1
+        self._map_data = None
+        self._map_data_key = None
+        source.users -= 1
+        if not source.users:
+            source.clear()
+            self.device._vacuum_map_source = None
+
+    def _vacuum_map_request(self):
+        cloud = self.device.cloud
+        if cloud is None or self.device.local_only:
+            return None
+        props = self.device.props
+        attrs = {k: v for k, v in props.items() if not k.endswith('.error') and f'{k}.error' not in props}
+        try:
+            name = self._map_name.async_render({
+                'attrs': attrs, 'uid': str(cloud.user_id or ''), 'did': str(self.device.did or ''),
+            }, parse_result=False).strip()
+        except TemplateError:
+            _LOGGER.debug('Vacuum map name template failed')
+            return None
+        return (cloud, name, *vacuum_map_cloud_scope(cloud)) if name else None
+
+    async def _async_refresh_vacuum_map(self):
+        source = self._map_source
+        if not source or not self.available or not self._map_working:
+            return
+        epoch, auto_epoch = self._map_epoch, self._map_auto_epoch
+
+        def can_publish():
+            state = self.hass.states.get(self.entity_id)
+            working = self._map_working if state is None else state.state in _WORKING
+            return (self._map_source is source and self.available and working
+                    and self._map_epoch == epoch and self._map_auto_epoch == auto_epoch)
+
+        key = self._vacuum_map_request()
+        if self._map_data_key != key:
+            self._publish_vacuum_map(None)
+        if key is None:
+            return
+        task = source.task
+        if task is not None and not task.done():
+            if source.key != key:
+                return
+        else:
+            if source.key != key:
+                if source.key is None or source.key[2:] != key[2:]:
+                    source.rate_limit_until = 0
+                source.key = key
+                source.retry_at = 0
+                source.failures = 0
+            if monotonic() < max(source.retry_at, source.rate_limit_until):
+                return
+            task = source.task = self.hass.async_create_background_task(source.fetch(
+                key[0], key[1], self._map_interval.total_seconds(),
+            ), 'xiaomi_miot vacuum map download')
+            task.add_done_callback(source.release)
+        generation = source.generation
+        try:
+            obj = await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if not task.cancelled() or asyncio.current_task().cancelling():
+                raise
+            return
+        if not can_publish() or source.generation != generation:
+            return
+        result = None
+        if obj is not None and key == self._vacuum_map_request():
+            try:
+                data = self._map_output.async_render({'map_obj': obj})
+                if isinstance(data, dict) and data:
+                    result = data
+            except TemplateError:
+                _LOGGER.debug('Vacuum map output template failed')
+        self._publish_vacuum_map(result, key)
+
+    @callback
+    def _publish_vacuum_map(self, data, key=None):
+        self._map_data_key = key if data is not None else None
+        if self._map_data != data:
+            self._map_data = data
+            self.async_write_ha_state()
+
+    @property
+    def extra_state_attributes(self):
+        attrs = super().extra_state_attributes
+        if self._map_data is not None:
+            return self.filter_state_attributes({**attrs, 'map_data': self._map_data})
+        return attrs
+
     async def async_update(self):
         await super().async_update()
         if not self._available:
@@ -182,7 +431,8 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
             if val is None:
                 pass
             elif val in self._prop_status.list_search(
-                'Cleaning', 'Sweeping', 'Mopping', 'Sweeping And Mopping', 'Washing', 'Go Washing',
+                'Cleaning', 'Sweeping', 'Mopping', 'Sweeping And Mopping', 'Sweeping and Mopping',
+                'Washing', 'Go Washing',
                 'Part Sweeping', 'Zone Sweeping', 'Select Sweeping', 'Spot Sweeping', 'Goto Target',
                 'Starting', 'Working', 'Busy', 'DustCollecting'
             ):
@@ -260,7 +510,7 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
     async def async_set_fan_speed(self, fan_speed, **kwargs):
         if self._prop_fan:
             val = self._prop_fan.list_value(fan_speed)
-            return self.async_set_property(self._prop_fan, val)
+            return await self.async_set_property(self._prop_fan, val)
         return False
 
     async def async_send_command(self, command, params=None, **kwargs):
@@ -977,7 +1227,7 @@ class MiotOv42glVacuumEntity(MiotVacuumEntity):
         _async_setup_map_entities before this is ever called) rather than
         hardcoding them - same as _async_read_zones. No cloud map download
         involved - both are already plain JSON, unlike the rendered map
-        file in core/vacuum_map.py. Returns ([], []) if local isn't ready
+        file in core/vacuum_map_codec.py. Returns ([], []) if local isn't ready
         yet or the read fails - callers must not treat that as
         "unsupported" (see _async_setup_map_entities, which gates entity
         creation on the service existing in the spec, not on this read
