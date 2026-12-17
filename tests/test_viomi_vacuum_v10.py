@@ -52,6 +52,29 @@ async def test_viomi_vacuum_v10_status_matches_run_state(hass, load_miot_spec, r
     assert [r["value"] for r in results] == [run_state, 3, 77]
 
 
+async def test_viomi_vacuum_v10_poll_passes_tries_and_timeout(hass, load_miot_spec):
+    spec = load_miot_spec(f"{MODEL}.json")
+    helper = Miio2MiotHelper.from_model(hass, MODEL, spec)
+    calls = []
+
+    class RecordingDevice:
+        async def async_send(self, method, params=None, **kwargs):
+            calls.append((method, kwargs))
+            if method == "get_prop":
+                return list(GET_PROP)
+            return list(GET_CONSUMABLES)
+
+    await helper.async_get_miot_props(
+        RecordingDevice(),
+        {"status": {"siid": 2, "piid": 1}},
+        tries=1,
+        timeout=0.5,
+    )
+
+    assert [method for method, _ in calls] == ["get_prop", "get_consumables"]
+    assert all(kwargs == {"tries": 1, "timeout": 0.5} for _, kwargs in calls)
+
+
 async def test_viomi_vacuum_v10_consumables(hass, load_miot_spec):
     spec = load_miot_spec(f"{MODEL}.json")
     helper = Miio2MiotHelper.from_model(hass, MODEL, spec)

@@ -117,6 +117,21 @@ async def test_keeps_power_and_brightness(hass, load_miot_spec):
     assert dev.sent == [['set_power', ['off']], ['set_bright', [42]]]
 
 
+async def test_read_passes_tries_and_timeout_to_async_get_prop(hass, load_miot_spec):
+    spec = load_miot_spec(f'{MODEL}.json')
+    helper = Miio2MiotHelper.from_model(hass, MODEL, spec)
+    calls = []
+
+    class RecordingDevice(FakeMiioDevice):
+        async def async_get_prop(self, props, max_properties=None, **kwargs):
+            calls.append(kwargs)
+            return await super().async_get_prop(props, max_properties)
+
+    await helper.async_get_miot_props(RecordingDevice(), MAPPING, tries=1, timeout=0.5)
+
+    assert calls == [{'tries': 1, 'timeout': 0.5}]
+
+
 async def test_cct_direction(hass, load_miot_spec):
     """miio cct=1 is the warmest end, miot percentage=100 is the warmest end."""
     spec = load_miot_spec(f'{MODEL}.json')
