@@ -294,3 +294,23 @@ async def test_setup_xiaomi_non_network_micloud_exception_does_not_retry(hass, c
          patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()):
         result = await async_setup_entry(hass, _entry(hass))
     assert result is True
+
+
+@pytest.mark.parametrize("exc_cls", [PermissionError, FileNotFoundError])
+@pytest.mark.parametrize("stage", ["get_cloud", "get_devices"])
+async def test_setup_xiaomi_local_fs_error_does_not_retry(hass, exc_cls, stage):
+    init_integration_data(hass)
+    fake_cloud = MiotCloud.__new__(MiotCloud)
+    fake_cloud.sid = "xiaomiio"
+    fake_cloud.async_check_auth = AsyncMock(return_value=True)
+    fake_entry_obj = _make_entry_obj(fake_cloud)
+    exc = exc_cls("local storage error")
+    if stage == "get_cloud":
+        fake_entry_obj.async_get_cloud = AsyncMock(side_effect=exc)
+    else:
+        fake_entry_obj.get_cloud_devices = AsyncMock(side_effect=exc)
+    with patch("custom_components.xiaomi_miot.HassEntry.init", return_value=fake_entry_obj), \
+         patch("custom_components.xiaomi_miot.async_setup_customizes", AsyncMock()), \
+         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()):
+        result = await async_setup_entry(hass, _entry(hass))
+    assert result is True

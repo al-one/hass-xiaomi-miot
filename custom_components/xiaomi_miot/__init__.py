@@ -285,12 +285,21 @@ NETWORK_ERRORS = (
 )
 
 
+_LOCAL_FS_ERRORS = (
+    FileNotFoundError,
+    PermissionError,
+    IsADirectoryError,
+    NotADirectoryError,
+    FileExistsError,
+)
+
+
 def _is_network_error(exc: BaseException) -> bool:
     """Return True if exc or its __cause__ chain is a transient network error."""
     seen: set[int] = set()
     cur: BaseException | None = exc
     while cur is not None and id(cur) not in seen:
-        if isinstance(cur, NETWORK_ERRORS):
+        if isinstance(cur, NETWORK_ERRORS) and not isinstance(cur, _LOCAL_FS_ERRORS):
             return True
         seen.add(id(cur))
         cur = cur.__cause__
