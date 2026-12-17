@@ -1,6 +1,7 @@
 import logging
 import copy
 import re
+import time
 from typing import TYPE_CHECKING, Optional, Callable
 from datetime import timedelta
 from functools import cached_property
@@ -56,6 +57,12 @@ InfoConverter = InfoConv().with_option(
     device_class='update',
     entity_category=EntityCategory.DIAGNOSTIC,
 )
+
+LOCAL_FAILS_THRESHOLD = 3
+LOCAL_BACKOFF_SECONDS = 300
+LOCAL_BACKOFF_MAX_SECONDS = 1800
+LOCAL_POLL_TRIES = 1
+LOCAL_POLL_TIMEOUT = 3
 
 
 class DeviceInfo:
@@ -177,6 +184,7 @@ class Device(CustomConfigHelper):
     miot_results = None
     _local_fails = 0
     _local_state = None
+    _local_backoff_until = 0
     _cloud_fails = 0
     _cloud_state = None
     _lan_check_fails = 0
@@ -199,6 +207,9 @@ class Device(CustomConfigHelper):
         self.converters: list[BaseConv] = []
         self.coordinators: list[DataCoordinator] = []
         self.main_coordinators: list[DataCoordinator] = []
+        self._local_fails = 0
+        self._local_state = None
+        self._local_backoff_until = 0
         self.log = logging.getLogger(f'{__name__}.{self.model}')
 
     async def async_init(self):
@@ -255,6 +266,7 @@ class Device(CustomConfigHelper):
         self.local = local
         self._local_fails = 0
         self._local_state = None
+        self._local_backoff_until = 0
         self.log.warning(
             '%s: Refreshed local connection after address or token changed: %s -> %s',
             self.name,
@@ -908,6 +920,27 @@ class Device(CustomConfigHelper):
             return False
         return self.custom_config_bool('auto_cloud')
 
+    def local_backoff_enabled(self, auto_cloud=None):
+        if auto_cloud is None:
+            auto_cloud = self.auto_cloud
+        return not self.local_only and bool(auto_cloud) and bool(self.cloud)
+
+    @property
+    def local_backoff_active(self):
+        return not self.local_only and self._local_backoff_until > time.monotonic()
+
+    def apply_local_failure_backoff(self, auto_cloud=None):
+        if self._local_fails < LOCAL_FAILS_THRESHOLD or not self.local_backoff_enabled(auto_cloud):
+            self._local_backoff_until = 0
+            return 0
+        exponent = min(self._local_fails - LOCAL_FAILS_THRESHOLD, 10)
+        delay = min(
+            LOCAL_BACKOFF_SECONDS * (2 ** exponent),
+            LOCAL_BACKOFF_MAX_SECONDS,
+        )
+        self._local_backoff_until = time.monotonic() + delay
+        return delay
+
     async def get_parent_device(self):
         if not (pid := self.info.parent_id):
             return None
@@ -977,10 +1010,25 @@ class Device(CustomConfigHelper):
             'mapping': mapping,
         })
 
+        if use_local and self.local_backoff_enabled(auto_cloud) and self.local_backoff_active:
+            remaining = max(0, self._local_backoff_until - time.monotonic())
+            self.log.debug(
+                '%s: Skipping local probe during backoff (%.0fs remaining)',
+                self.name, remaining,
+            )
+            self._local_state = False
+            use_cloud = self.cloud
+            use_local = False
+
         if use_local:
             try:
                 if self.miio2miot:
-                    results = await self.miio2miot.async_get_miot_props(self.local, mapping)
+                    results = await self.miio2miot.async_get_miot_props(
+                        self.local,
+                        mapping,
+                        tries=LOCAL_POLL_TRIES,
+                        timeout=LOCAL_POLL_TIMEOUT,
+                    )
                     if attrs := self.miio2miot.entity_attrs():
                         self.props.update(attrs)
                         self.dispatch(self.decode_attrs(attrs))
@@ -1005,18 +1053,26 @@ class Device(CustomConfigHelper):
                             max_properties=max_properties,
                             did=self.did,
                             mapping=mapp,
+                            tries=LOCAL_POLL_TRIES,
+                            timeout=LOCAL_POLL_TIMEOUT,
                         )
                         results.extend(res)
                 self.available = True
                 self._local_fails = 0
                 self._lan_check_fails = 0
                 self._local_state = True
+                self._local_backoff_until = 0
                 self.miot_results.updater = 'local'
                 results = self.normalize_miot_results(results)
                 self.miot_results.set_results(results, mapping)
             except (DeviceException, OSError) as exc:
+                if isinstance(exc, TimeoutError):
+                    exc = DeviceException(
+                        f'Unable to discover the device {self.info.host}: '
+                        f'local poll timed out after {LOCAL_POLL_TIMEOUT}s'
+                    )
                 self._local_fails += 1
-                if self._local_fails >= 3 and not self.local_only:
+                if self._local_fails >= LOCAL_FAILS_THRESHOLD and not self.local_only:
                     refreshed = False
                     try:
                         refreshed = await self.async_refresh_local_device()
@@ -1027,6 +1083,7 @@ class Device(CustomConfigHelper):
                             refresh_exc,
                         )
                     if refreshed:
+                        self._local_backoff_until = 0
                         return await self.update_miot_status(
                             mapping=mapping,
                             use_local=True,
@@ -1036,7 +1093,13 @@ class Device(CustomConfigHelper):
                             max_properties=max_properties,
                             chunk_services=chunk_services,
                         )
-                local_state = self._local_fails < 3
+                delay = self.apply_local_failure_backoff(auto_cloud)
+                if delay:
+                    self.log.info(
+                        '%s: Local probe backed off for %ss after %s failures',
+                        self.name, delay, self._local_fails,
+                    )
+                local_state = self._local_fails < LOCAL_FAILS_THRESHOLD
                 log = self.log.error
                 if is_offline_exception(exc):
                     log = self.log.warning
@@ -1062,17 +1125,32 @@ class Device(CustomConfigHelper):
                 if results is None:
                     raise MiCloudException('Cloud API returned None response, possible timeout or empty data')
                 if check_lan and self.local:
-                    try:
-                        await self.local.async_info()
-                        self._lan_check_fails = 0
-                    except (DeviceException, OSError) as exc:
-                        self._lan_check_fails += 1
-                        fails = self._lan_check_fails
-                        log = self.log.info if fails < 3 else self.log.warning if fails == 3 else self.log.debug
-                        log('%s: LAN check failed %s times: %s', self.name, fails, exc)
+                    if self.local_backoff_enabled(auto_cloud) and self.local_backoff_active:
+                        self._lan_check_fails = max(self._lan_check_fails, LOCAL_FAILS_THRESHOLD)
+                    else:
+                        try:
+                            await self.local.async_info(
+                                tries=2,
+                                timeout=LOCAL_POLL_TIMEOUT,
+                            )
+                            self._lan_check_fails = 0
+                        except (DeviceException, OSError) as exc:
+                            if isinstance(exc, TimeoutError):
+                                exc = DeviceException(
+                                    f'Unable to discover the device {self.info.host}: '
+                                    f'LAN check timed out after {LOCAL_POLL_TIMEOUT}s'
+                                )
+                            self._lan_check_fails += 1
+                            fails = self._lan_check_fails
+                            log = (
+                                self.log.info if fails < LOCAL_FAILS_THRESHOLD
+                                else self.log.warning if fails == LOCAL_FAILS_THRESHOLD
+                                else self.log.debug
+                            )
+                            log('%s: LAN check failed %s times: %s', self.name, fails, exc)
                 else:
                     self._lan_check_fails = 0
-                self.available = self._lan_check_fails < 3
+                self.available = self._lan_check_fails < LOCAL_FAILS_THRESHOLD
                 if self._cloud_state is False and self.available:
                     self.log.info('Cloud request succeeded again after %s failures, marking available', self._cloud_fails)
                 self._cloud_fails = 0
@@ -1195,9 +1273,10 @@ class Device(CustomConfigHelper):
                     results = await self.local.async_get_properties_for_mapping(did=self.did, mapping=mapping)
                     self._local_fails = 0
                     self._local_state = True
+                    self._local_backoff_until = 0
                 except (DeviceException, OSError) as exc:
                     self._local_fails += 1
-                    self._local_state = self._local_fails < 3
+                    self._local_state = self._local_fails < LOCAL_FAILS_THRESHOLD
                     if self.local_only or not self.auto_cloud:
                         raise
                     self.log.warning(
@@ -1666,8 +1745,11 @@ class MiotDevice():
         miio = AsyncMiIO(host, token)
         return MiotDevice(device.hass, miio, device.log)
 
-    async def async_info(self):
-        resp = await self.miio.send('miIO.info', tries=2)
+    async def async_info(self, tries=2, timeout=None):
+        send_kwargs = {}
+        if timeout is not None:
+            send_kwargs['timeout'] = timeout
+        resp = await self.miio.send('miIO.info', tries=tries, **send_kwargs)
         self.handle_response(resp, False)
         info = resp.get('result', {}) if resp else resp
         if not info:
@@ -1682,12 +1764,17 @@ class MiotDevice():
         except KeyError:
             return resp
 
-    async def async_send_chunk(self, method: str, params: list, chunk: int = 0):
+    async def async_send_chunk(self, method: str, params: list, chunk: int = 0, tries=None, timeout=None):
         if not chunk:
             chunk = 15
         results = []
+        send_kwargs = {}
+        if tries is not None:
+            send_kwargs['tries'] = tries
+        if timeout is not None:
+            send_kwargs['timeout'] = timeout
         for i in range(0, len(params), chunk):
-            resp = await self.miio.send(method, params[i : i + chunk])
+            resp = await self.miio.send(method, params[i : i + chunk], **send_kwargs)
             if not results:
                 self.handle_response(resp)
             if not isinstance(resp, dict) or 'result' not in resp:
@@ -1706,20 +1793,31 @@ class MiotDevice():
         if with_empty and not resp:
             raise DeviceException(f'No response from the device {self.host}')
 
-    async def async_get_prop(self, properties, *, max_properties=None, property_getter='get_prop'):
-        return await self.async_get_properties(properties, max_properties=max_properties, property_getter=property_getter)
+    async def async_get_prop(self, properties, *, max_properties=None, property_getter='get_prop', tries=None, timeout=None):
+        return await self.async_get_properties(
+            properties,
+            max_properties=max_properties,
+            property_getter=property_getter,
+            tries=tries,
+            timeout=timeout,
+        )
 
-    async def async_get_properties(self, properties, *, max_properties=None, property_getter='get_properties'):
-        return await self.async_send_chunk(property_getter, properties, max_properties)
+    async def async_get_properties(self, properties, *, max_properties=None, property_getter='get_properties', tries=None, timeout=None):
+        return await self.async_send_chunk(property_getter, properties, max_properties, tries=tries, timeout=timeout)
 
-    async def async_get_properties_for_mapping(self, *, max_properties=None, did=None, mapping=None):
+    async def async_get_properties_for_mapping(self, *, max_properties=None, did=None, mapping=None, tries=None, timeout=None):
         if mapping is None:
             return None
         properties = [
             {'did': f'prop.{v["siid"]}.{v["piid"]}' if did is None else str(did), **v}
             for k, v in mapping.items()
         ]
-        return await self.async_get_properties(properties, max_properties=max_properties)
+        return await self.async_get_properties(
+            properties,
+            max_properties=max_properties,
+            tries=tries,
+            timeout=timeout,
+        )
 
     def get_max_properties(self, mapping):
         idx = len(mapping)

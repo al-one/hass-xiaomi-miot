@@ -1,10 +1,11 @@
+import time
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from homeassistant.const import CONF_USERNAME
 
 from custom_components.xiaomi_miot.core.const import CONF_CONN_MODE
-from custom_components.xiaomi_miot.core.device import MiotDevice
+from custom_components.xiaomi_miot.core.device import LOCAL_POLL_TIMEOUT, MiotDevice
 from custom_components.xiaomi_miot.core.utils import DeviceException
 
 MAPPING = {"prop.2.8": {"siid": 2, "piid": 8}}
@@ -46,6 +47,10 @@ async def test_failed_lan_check_does_not_raise(make_device, load_miot_spec):
 
     assert await poll(device) is not None
     assert device._lan_check_fails == 1
+    assert device.local.miio.send.await_args.kwargs == {
+        "tries": 2,
+        "timeout": LOCAL_POLL_TIMEOUT,
+    }
 
 
 @pytest.mark.asyncio
@@ -90,6 +95,26 @@ async def test_disabling_check_lan_clears_failures(make_device, load_miot_spec):
 
 
 @pytest.mark.asyncio
+async def test_check_lan_runs_when_backoff_disabled_for_call(make_device, load_miot_spec):
+    device = make_cloud_device(make_device, load_miot_spec, ONLINE)
+    device._local_backoff_until = time.monotonic() + 100
+    device._lan_check_fails = 2
+
+    await device.update_miot_status(
+        mapping=MAPPING,
+        use_cloud=True,
+        auto_cloud=False,
+        check_lan=True,
+    )
+
+    assert device.local.miio.send.await_args.kwargs == {
+        "tries": 2,
+        "timeout": LOCAL_POLL_TIMEOUT,
+    }
+    assert device._lan_check_fails == 0
+    assert device.available is True
+
+
 async def test_local_success_resets_lan_check_failures(make_device, load_miot_spec):
     """With auto_cloud a failed local poll falls back to the cloud branch,
     so a later local success must clear the LAN failures from the outage."""
@@ -105,9 +130,13 @@ async def test_local_success_resets_lan_check_failures(make_device, load_miot_sp
 
     for _ in range(3):
         await poll_auto()
+    # The third local failure starts backoff, which keeps LAN failure at threshold.
     assert device._lan_check_fails == 3
     assert device.available is False
+    assert device.local_backoff_active is True
 
+    # Simulate the local backoff expiring; the next poll retries local.
+    device._local_backoff_until = 0
     await poll_auto()
     assert device._lan_check_fails == 0
     assert device.available is True
