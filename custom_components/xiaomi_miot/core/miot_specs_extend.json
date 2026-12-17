@@ -1994,7 +1994,6 @@
     {
       "iid": 2,
       "properties": [
-        {"iid": 7, "value-range": [10, 150, 10]},
         {"iid": 11, "description": "Bowl Abnormal Status"},
         {"iid": 13, "description": "Refill Due Status"},
         {"iid": 15, "description": "Bowl Heap Status"},
@@ -2014,7 +2013,6 @@
     {
       "iid": 2,
       "properties": [
-        {"iid": 7, "value-range": [10, 150, 10]},
         {"iid": 22, "description": "Bowl Food Weight"}
       ]
     }
