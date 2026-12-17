@@ -19,6 +19,7 @@ from custom_components.xiaomi_miot.core.hass_entry import HassEntry
 from custom_components.xiaomi_miot.core.xiaomi_cloud import (
     CloudSid,
     MiCloudAuthenticationError,
+    MiCloudException,
     MiCloudStsUnauthorized,
     MiCloudVerificationError,
     MiotCloud,
@@ -253,3 +254,43 @@ async def test_setup_xiaomi_request_timeout_propagates_to_config_entry_not_ready
          patch("custom_components.xiaomi_miot.core.xiaomi_cloud.Store.async_load", AsyncMock(return_value={})):
         with pytest.raises(ConfigEntryNotReady):
             await async_setup_entry(hass, _entry(hass))
+
+
+def _wrap_micloud_exc(cause: BaseException | None) -> MiCloudException:
+    exc = MiCloudException("wrapped")
+    exc.__cause__ = cause
+    return exc
+
+
+@pytest.mark.parametrize("stage", ["get_cloud", "check_auth", "get_devices"])
+async def test_setup_xiaomi_wrapped_network_error_raises_config_entry_not_ready(hass, stage):
+    init_integration_data(hass)
+    fake_cloud = MiotCloud.__new__(MiotCloud)
+    fake_cloud.sid = "xiaomiio"
+    fake_cloud.async_check_auth = AsyncMock(return_value=True)
+    fake_entry_obj = _make_entry_obj(fake_cloud)
+    exc = _wrap_micloud_exc(aiohttp.ClientConnectionError("down"))
+    if stage == "get_cloud":
+        fake_entry_obj.async_get_cloud = AsyncMock(side_effect=exc)
+    elif stage == "check_auth":
+        fake_cloud.async_check_auth = AsyncMock(side_effect=exc)
+    else:
+        fake_entry_obj.get_cloud_devices = AsyncMock(side_effect=exc)
+    with patch("custom_components.xiaomi_miot.HassEntry.init", return_value=fake_entry_obj), \
+         patch("custom_components.xiaomi_miot.async_setup_customizes", AsyncMock()):
+        with pytest.raises(ConfigEntryNotReady):
+            await async_setup_entry(hass, _entry(hass))
+
+
+@pytest.mark.parametrize("cause", [None, ValueError("bad json")])
+async def test_setup_xiaomi_non_network_micloud_exception_does_not_retry(hass, cause):
+    init_integration_data(hass)
+    fake_cloud = MiotCloud.__new__(MiotCloud)
+    fake_cloud.sid = "xiaomiio"
+    fake_cloud.async_check_auth = AsyncMock(side_effect=_wrap_micloud_exc(cause))
+    fake_entry_obj = _make_entry_obj(fake_cloud)
+    with patch("custom_components.xiaomi_miot.HassEntry.init", return_value=fake_entry_obj), \
+         patch("custom_components.xiaomi_miot.async_setup_customizes", AsyncMock()), \
+         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()):
+        result = await async_setup_entry(hass, _entry(hass))
+    assert result is True
