@@ -2400,8 +2400,9 @@ DEVICE_CUSTOMIZES = {
         'sensor_attributes': 'eaten_today',
         'switch_properties': 'add_meal_state,food_intake_state,schedule_state,compensate_switch,prevent_accumulation',
         'select_properties': 'set_screen_display',
-        'number_properties': 'target_feeding_measure,food_intake_rate',
-        'exclude_miot_properties': 'pet_feeder-2.eaten_food_measure-18,pet_feeder-2.eaten_food_measure-20,'
+        'number_properties': 'food_intake_rate',
+        'exclude_miot_properties': 'target_feeding_measure,'
+                                   'pet_feeder-2.eaten_food_measure-18,pet_feeder-2.eaten_food_measure-20,'
                                    'pet_feeder-2.eaten_food_measure-23,'
                                    'pet_feeder-2.status-28,pet_feeder-2.status-29,pet_feeder-2.status-31,'
                                    'pet_feeder_costom-5.status-9,desiccant_left_level,desiccant_left_time',
@@ -2443,12 +2444,12 @@ DEVICE_CUSTOMIZES = {
         'pet_feeder_cloud_apis': 'eaten_today,desiccant',
         'chunk_properties': 1,
         'button_actions': 'pet_food_out,reset_desiccant_life,weigh_manual_calibrate',
-        'number_properties': 'target_feeding_measure',
         'sensor_properties': 'pet_food_left_level,fault,bowl_food_weight,pet_feeder-2.eaten_food_measure-22,'
                              'desiccant_left_level,desiccant_left_time',
         'sensor_attributes': 'eaten_today',
         'switch_properties': 'compensate_switch,prevent_accumulation',
-        'exclude_miot_properties': 'pet_feeder-2.eaten_food_measure-18,pet_feeder-2.eaten_food_measure-20,'
+        'exclude_miot_properties': 'target_feeding_measure,'
+                                   'pet_feeder-2.eaten_food_measure-18,pet_feeder-2.eaten_food_measure-20,'
                                    'pet_feeder-2.eaten_food_measure-23,'
                                    'desiccant_left_level,desiccant_left_time',
     },
@@ -2477,10 +2478,9 @@ DEVICE_CUSTOMIZES = {
         'icon': 'mdi:water-off',
     },
     'xiaomi.feeder.*:pet_food_out': {
-        # prop.2.7 is in grams (10-150 g, factory default 10 g); action 2.1 expects portions (1-15, ~10 g each).
-        'action_params': [
-            '{{ [[(attrs.get("target_feeding_measure-2-7")|int(10) / 10)|round|int, 1]|max, 15]|min }}',
-        ],
+        # action 2.1 expects portions (1-15, ~10 g each), whereas prop 2.7 rejects writes < 10
+        # with -4005 and resets to 10 on reboot; default to 1 portion like mmgg.feeder.*.
+        'action_params': 1,
         'icon': 'mdi:tray-arrow-down',
     },
     'xiaomi.feeder.*:weigh_manual_calibrate': {
@@ -2509,11 +2509,6 @@ DEVICE_CUSTOMIZES = {
     },
     'xiaomi.feeder.*:set_screen_display': {
         'icon': 'mdi:monitor-dashboard',
-    },
-    'xiaomi.feeder.*:target_feeding_measure': {
-        'device_class': 'weight',
-        'unit_of_measurement': 'g',
-        'icon': 'mdi:counter',
     },
     'xiaomi.feeder.*:food_intake_rate': {
         'unit_of_measurement': '%',

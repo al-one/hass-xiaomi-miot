@@ -121,14 +121,8 @@ async def test_iv2001_selection_exclusions_and_battery_bool(feeder_device, mode)
     if mode != "cloud":
         assert bowl_entity.entity_id.endswith("_bowl_food_weight")
 
-    measure_conv = next(c for c in device.converters if c.domain == "number" and c.mi == "prop.2.7")
-    measure_entity = NumberEntity(device, measure_conv)
-    assert measure_entity.native_unit_of_measurement == "g"
-    assert measure_entity.device_class == "weight"
-    if mode != "cloud":
-        assert measure_entity.native_min_value == 10
-        assert measure_entity.native_max_value == 150
-        assert measure_entity.native_step == 10
+    number_mis = {c.mi for c in device.converters if c.domain == "number"}
+    assert "prop.2.7" not in number_mis
 
     intake_conv = next(c for c in device.converters if c.domain == "number" and c.mi == "prop.5.5")
     intake_entity = NumberEntity(device, intake_conv)
@@ -238,28 +232,13 @@ async def test_iv2001_pet_feeder_cloud_updates_caches_and_isolates_errors(feeder
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("raw_measure", "expected_portions"),
-    [
-        (None, 1),
-        (0, 1),
-        (1, 1),
-        (10, 1),
-        (20, 2),
-        (150, 15),
-        (200, 15),
-    ],
-)
-async def test_pet_food_out_action_params_converts_grams_to_portions(
-    feeder_device, raw_measure, expected_portions
-):
+async def test_pet_food_out_action_params_defaults_to_one_portion(feeder_device):
     device = await feeder_device(MODEL_IV, mode="auto")
-    if raw_measure is not None:
-        device.props["target_feeding_measure-2-7"] = raw_measure
+    device.props["target_feeding_measure-2-7"] = 10
     device.async_write = AsyncMock()
 
     conv = next(c for c in device.converters if c.domain == "button" and c.mi == "action.2.1")
     button = ButtonEntity(device, conv)
     await button.async_press()
 
-    device.async_write.assert_awaited_once_with({button.attr: [expected_portions]})
+    device.async_write.assert_awaited_once_with({button.attr: [1]})
