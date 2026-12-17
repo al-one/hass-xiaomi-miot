@@ -193,27 +193,63 @@ async def test_setup_empty_filtered_inventory_does_not_warn(hass, caplog):
     assert "No devices returned by Xiaomi cloud" not in caplog.text
 
 
-_NETWORK_EXCS = [
-    OSError(None, "Timeout while contacting DNS servers"),
-    asyncio.TimeoutError(),
-    aiohttp.ClientConnectionError("down"),
+_NETWORK_EXC_FACTORIES = [
+    pytest.param(lambda: OSError(None, "Timeout while contacting DNS servers"), id="oserror"),
+    pytest.param(asyncio.TimeoutError, id="timeout"),
+    pytest.param(lambda: aiohttp.ClientConnectionError("down"), id="client_connection_error"),
 ]
 
 
-@pytest.mark.parametrize("exc", _NETWORK_EXCS)
+@pytest.mark.parametrize("exc_factory", _NETWORK_EXC_FACTORIES)
 @pytest.mark.parametrize("stage", ["get_cloud", "check_auth", "get_devices"])
-async def test_setup_xiaomi_network_error_raises_config_entry_not_ready(hass, exc, stage):
+async def test_setup_xiaomi_network_error_raises_config_entry_not_ready(hass, exc_factory, stage):
     init_integration_data(hass)
     fake_cloud = MiotCloud.__new__(MiotCloud)
     fake_cloud.sid = "xiaomiio"
     fake_cloud.async_check_auth = AsyncMock(return_value=True)
     fake_entry_obj = _make_entry_obj(fake_cloud)
+    exc = exc_factory()
     if stage == "get_cloud":
         fake_entry_obj.async_get_cloud = AsyncMock(side_effect=exc)
     elif stage == "check_auth":
         fake_cloud.async_check_auth = AsyncMock(side_effect=exc)
     else:
         fake_entry_obj.get_cloud_devices = AsyncMock(side_effect=exc)
-    with patch("custom_components.xiaomi_miot.HassEntry.init", return_value=fake_entry_obj),          patch("custom_components.xiaomi_miot.async_setup_customizes", AsyncMock()):
+    with patch("custom_components.xiaomi_miot.HassEntry.init", return_value=fake_entry_obj), \
+         patch("custom_components.xiaomi_miot.async_setup_customizes", AsyncMock()):
+        with pytest.raises(ConfigEntryNotReady):
+            await async_setup_entry(hass, _entry(hass))
+
+
+@pytest.mark.parametrize("stage", ["check_auth", "get_devices"])
+async def test_setup_xiaomi_request_timeout_propagates_to_config_entry_not_ready(hass, stage):
+    init_integration_data(hass)
+    cloud = MiotCloud.__new__(MiotCloud)
+    cloud.hass = hass
+    cloud.sid = "xiaomiio"
+    cloud.user_id = "u"
+    cloud.username = "u"
+    cloud.default_server = "cn"
+    cloud.service_token = "tok"
+    cloud.attrs = {}
+    cloud.hass_entry = None
+
+    entry_obj = HassEntry(hass, _entry(hass))
+    entry_obj.clouds[CloudSid.XIAOMIIO] = cloud
+    cloud.hass_entry = entry_obj
+
+    async def _timeout(*_args, **_kwargs):
+        raise asyncio.TimeoutError()
+
+    if stage == "check_auth":
+        cloud.async_request_rc4_api = AsyncMock(side_effect=_timeout)
+    else:
+        cloud.async_request_rc4_api = AsyncMock(
+            side_effect=['{"code": 0, "message": "ok"}', asyncio.TimeoutError()],
+        )
+
+    with patch("custom_components.xiaomi_miot.HassEntry.init", return_value=entry_obj), \
+         patch("custom_components.xiaomi_miot.async_setup_customizes", AsyncMock()), \
+         patch("custom_components.xiaomi_miot.core.xiaomi_cloud.Store.async_load", AsyncMock(return_value={})):
         with pytest.raises(ConfigEntryNotReady):
             await async_setup_entry(hass, _entry(hass))

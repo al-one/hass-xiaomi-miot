@@ -5,9 +5,9 @@ import json
 import os
 import re
 import traceback
+from datetime import timedelta
 import aiohttp
 import requests
-from datetime import timedelta
 import voluptuous as vol
 
 from homeassistant import (
@@ -308,7 +308,7 @@ async def async_setup_xiaomi_cloud(hass: hass_core.HomeAssistant, config_entry: 
     if not isinstance(cloud, MiotCloud):
         return False
     try:
-        ok = await cloud.async_check_auth(notify=False)
+        ok = await cloud.async_check_auth(notify=False, raise_timeout=True)
     except (MiCloudAuthenticationError, MiCloudNeedVerify):
         raise ConfigEntryAuthFailed('Xiaomi authentication failed for this account')
     except MiCloudException:
@@ -321,7 +321,7 @@ async def async_setup_xiaomi_cloud(hass: hass_core.HomeAssistant, config_entry: 
         raise ConfigEntryAuthFailed('Xiaomi authentication failed for this account')
     config[CONF_XIAOMI_CLOUD] = cloud
     try:
-        hass_entry.cloud_devices = await hass_entry.get_cloud_devices()
+        hass_entry.cloud_devices = await hass_entry.get_cloud_devices(raise_timeout=True)
         devices = hass_entry.cloud_devices or {}
     except NETWORK_ERRORS as exc:
         raise ConfigEntryNotReady(f'Xiaomi cloud unreachable: {exc}') from exc

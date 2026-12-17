@@ -191,12 +191,14 @@ class MiotCloud(micloud.MiCloud):
             vls = [val]
         return vls.pop(0)
 
-    async def async_check_auth(self, *, notify: bool = True):
+    async def async_check_auth(self, *, notify: bool = True, raise_timeout: bool = False):
         if self.service_token:
             api = 'v2/message/v2/check_new_msg'
             dat = {'begin_at': int(time.time()) - 60}
             try:
-                rdt = await self.async_request_api(api, dat, method='POST') or {}
+                rdt = await self.async_request_api(
+                    api, dat, method='POST', raise_timeout=raise_timeout,
+                ) or {}
                 if not self.is_token_expired(rdt):
                     return True
             except requests.exceptions.ConnectionError:
@@ -394,26 +396,26 @@ class MiotCloud(micloud.MiCloud):
                 return d
         return None
 
-    async def get_device_list(self):
+    async def get_device_list(self, raise_timeout: bool = False):
         rdt = await self.async_request_api('home/device_list', {
             'getVirtualModel': True,
             'getHuamiDevices': 1,
             'get_split_device': False,
             'support_smart_home': True,
-        }, debug=False, timeout=60) or {}
+        }, debug=False, timeout=60, raise_timeout=raise_timeout) or {}
         result = rdt.get('result')
         if result:
             return result['list']
         _LOGGER.warning('Got xiaomi devices for %s failed: %s', self.username, rdt)
         return None
 
-    async def get_all_devices(self, homes=None):
+    async def get_all_devices(self, homes=None, raise_timeout: bool = False):
         devices = {
             d['did']: d
-            for d in await self.get_device_list() or []
+            for d in await self.get_device_list(raise_timeout=raise_timeout) or []
         }
         if not isinstance(homes, list):
-            return await self.get_device_list() or []
+            return await self.get_device_list(raise_timeout=raise_timeout) or []
         for home in homes:
             hid = int(home.get('id', 0))
             uid = int(home.get('uid', 0))
@@ -429,7 +431,7 @@ class MiotCloud(micloud.MiCloud):
                     'support_smart_home': True,
                     'get_cariot_device': True,
                     'get_third_device': True,
-                }, debug=False, timeout=20) or {}
+                }, debug=False, timeout=20, raise_timeout=raise_timeout) or {}
                 result = rdt.get('result') or {}
                 if not result:
                     _LOGGER.warning('Got xiaomi devices for %s failed: %s', self.username, rdt)
@@ -440,7 +442,7 @@ class MiotCloud(micloud.MiCloud):
                 has_more = result.get('has_more') and start_did
         return list(devices.values())
 
-    async def get_home_devices(self):
+    async def get_home_devices(self, raise_timeout: bool = False):
         rdt = await self.async_request_api('v2/homeroom/gethome_merged', {
             'fg': True,
             'fetch_share': True,
@@ -449,7 +451,7 @@ class MiotCloud(micloud.MiCloud):
             'limit': 300,
             'app_ver': 7,
             'plat_form': 0,
-        }, debug=False, timeout=60) or {}
+        }, debug=False, timeout=60, raise_timeout=raise_timeout) or {}
         result = rdt.get('result') or {}
         if not result:
             _LOGGER.warning('Got xiaomi home devices for %s failed: %s', self.username, rdt)
@@ -465,7 +467,7 @@ class MiotCloud(micloud.MiCloud):
                     }
         return result
 
-    async def async_get_devices(self, renew=False, return_all=False):
+    async def async_get_devices(self, renew=False, return_all=False, raise_timeout: bool = False):
         if not self.user_id:
             return None
         fnm = f'xiaomi_miot/devices-{self.user_id}-{self.default_server}.json'
@@ -484,8 +486,9 @@ class MiotCloud(micloud.MiCloud):
                 dvs = cds
         if not dvs:
             try:
-                hls = await self.get_home_devices()
-                dvs = await self.get_all_devices(hls.get('homelist', []))
+                kw = {'raise_timeout': True} if raise_timeout else {}
+                hls = await self.get_home_devices(**kw)
+                dvs = await self.get_all_devices(hls.get('homelist', []), **kw)
                 if dvs:
                     if hls:
                         hds = hls.get('devices') or {}
@@ -512,12 +515,13 @@ class MiotCloud(micloud.MiCloud):
     async def async_renew_devices(self):
         return await self.async_get_devices(renew=True)
 
-    async def async_get_devices_by_key(self, key, renew=False, filters=None):
+    async def async_get_devices_by_key(self, key, renew=False, filters=None, raise_timeout: bool = False):
         dat = {}
         if filters is None:
             filters = {}
         fls = ['ssid', 'bssid', 'home_id', 'model', 'did']
-        dvs = await self.async_get_devices(renew=renew) or []
+        kw = {'raise_timeout': True} if raise_timeout else {}
+        dvs = await self.async_get_devices(renew=renew, **kw) or []
         if not dvs:
             _LOGGER.warning('No devices returned by Xiaomi cloud for %s (%s)', self.username, self.default_server)
         for d in dvs:
