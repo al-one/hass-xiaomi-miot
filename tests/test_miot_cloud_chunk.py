@@ -69,7 +69,7 @@ async def test_cloud_chunk_failures_keep_device_available(make_device, load_miot
 
     assert device.available is True
     assert device._cloud_fails == 0 and device._cloud_state is None
-    assert device._cloud_chunk_fails == 5
+    assert device._cloud_chunk_fails[','.join(mapping)] == 5
     device.dispatch.assert_not_called()
 
 
@@ -80,13 +80,77 @@ async def test_cloud_chunk_success_dispatches_without_changing_updater(make_devi
     device.cloud.async_get_properties_for_mapping.side_effect = [
         [{"did": "test-device", "siid": prop["siid"], "piid": prop["piid"], "code": 0, "value": 12}],
     ]
-    device._cloud_chunk_fails = 4
+    key = ','.join(mapping)
+    device._cloud_chunk_fails[key] = 4
     device.dispatch = Mock()
 
     result = await device.update_miot_cloud_chunk(mapping)
 
     assert result.updater == "cloud"
-    assert device._cloud_chunk_fails == 0
+    assert key not in device._cloud_chunk_fails
     assert device.props[name] == 12
     device.dispatch.assert_called_once()
     assert "updater" not in device.data
+
+
+async def test_cloud_chunk_failures_isolated_per_chunk(make_device, load_miot_spec):
+    customizes = {
+        "chunk_coordinators": [
+            {"interval": 20, "props": "on", "cloud": True},
+            {"interval": 30, "props": "electric_power", "cloud": True},
+        ],
+    }
+    device = make_device(load_miot_spec(f"{MODEL}.json"), model=MODEL, customizes=customizes)
+    config = {"username": "test-user", "conn_mode": "auto"}
+    device.entry.get_config = lambda key=None, default=None: config.get(key, default)
+
+    on_mapping = {k: v for k, v in device.miot_mapping().items() if k.startswith("switch.on")}
+    power_mapping = _power_mapping(device)
+    (on_name, on_prop), = on_mapping.items()
+
+    device.cloud = SimpleNamespace(
+        async_get_properties_for_mapping=AsyncMock(side_effect=[
+            OUTAGE,
+            OUTAGE,
+            OUTAGE,
+            [{"did": "test-device", "siid": on_prop["siid"], "piid": on_prop["piid"], "code": 0, "value": True}],
+        ]),
+    )
+    coordinators = await device.init_miot_coordinators()
+    chunk_on, chunk_power = coordinators[0], coordinators[1]
+
+    await chunk_on.update_method()
+    await chunk_on.update_method()
+    await chunk_power.update_method()
+
+    assert device._cloud_chunk_fails == {"chunk_1_cloud": 2, "chunk_2_cloud": 1}
+
+    await chunk_on.update_method()
+
+    assert device.props[on_name] is True
+    assert device._cloud_chunk_fails == {"chunk_2_cloud": 1}
+
+
+async def test_cloud_chunk_warns_on_notify_and_empty_main_coordinators(make_device, load_miot_spec, caplog):
+    spec = load_miot_spec(f"{MODEL}.json")
+    all_props = ",".join(
+        prop.name
+        for svc in spec.services.values()
+        for prop in svc.properties.values()
+    )
+    customizes = {
+        "chunk_coordinators": [
+            {"interval": 30, "props": all_props, "cloud": True, "notify": True},
+        ],
+    }
+    device = make_device(spec, model=MODEL, customizes=customizes)
+    config = {"username": "test-user", "conn_mode": "auto"}
+    device.entry.get_config = lambda key=None, default=None: config.get(key, default)
+    device.cloud = SimpleNamespace(async_get_properties_for_mapping=AsyncMock())
+
+    with caplog.at_level("WARNING"):
+        await device.init_miot_coordinators()
+
+    assert device.main_coordinators == []
+    assert "ignores notify=True" in caplog.text
+    assert "no main coordinator is active" in caplog.text

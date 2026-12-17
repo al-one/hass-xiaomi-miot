@@ -179,7 +179,7 @@ class Device(CustomConfigHelper):
     _local_state = None
     _cloud_fails = 0
     _cloud_state = None
-    _cloud_chunk_fails = 0
+    _cloud_chunk_fails: dict[str, int] | None = None
     _lan_check_fails = 0
     _proxy_device = None
     _miot_mapping = None
@@ -201,6 +201,7 @@ class Device(CustomConfigHelper):
         self.coordinators: list[DataCoordinator] = []
         self.main_coordinators: list[DataCoordinator] = []
         self.log = logging.getLogger(f'{__name__}.{self.model}')
+        self._cloud_chunk_fails = {}
 
     async def async_init(self):
         if not self.cloud_only:
@@ -640,9 +641,9 @@ class Device(CustomConfigHelper):
                 return result
             return _update
 
-        def cloud_update_factory(mapping):
+        def cloud_update_factory(mapping, chunk_name):
             async def _update():
-                return await self.update_miot_cloud_chunk(mapping)
+                return await self.update_miot_cloud_chunk(mapping, chunk_name=chunk_name)
             return _update
 
         index = 0
@@ -665,9 +666,12 @@ class Device(CustomConfigHelper):
             if chunk.get('cloud') and self.cloud and not self.local_only:
                 # values the device misreports locally: always polled through the cloud,
                 # as an auxiliary chunk that never becomes the main coordinator
+                name = f'chunk_{index}_cloud'
+                if chunk.get('notify'):
+                    self.log.warning('Cloud chunk %s ignores notify=True', name)
                 coo = DataCoordinator(
-                    self, cloud_update_factory(mapping),
-                    name=f'chunk_{index}_cloud',
+                    self, cloud_update_factory(mapping, name),
+                    name=name,
                     update_interval=timedelta(seconds=inter),
                 )
                 lst.append(coo)
@@ -693,6 +697,8 @@ class Device(CustomConfigHelper):
             lst.append(coo)
             if not self.main_coordinators:
                 self.main_coordinators.append(coo)
+        if lst and not self.main_coordinators:
+            self.log.warning('All properties are covered by cloud chunks; no main coordinator is active')
         self.log.debug('Miot coordinators: %s', [*chunks, all_mapping])
         return lst
 
@@ -1132,26 +1138,30 @@ class Device(CustomConfigHelper):
         await self.offline_notify()
         return self.miot_results
 
-    async def update_miot_cloud_chunk(self, mapping) -> MiotResults:
+    async def update_miot_cloud_chunk(self, mapping, chunk_name=None) -> MiotResults:
         """Poll an auxiliary chunk through the cloud (``chunk_coordinators`` with ``cloud: True``).
 
         Its failures stay with the chunk: they neither mark the device unavailable nor touch
         the local/cloud state of the main polling, and the state updater is left as is.
         """
         result = MiotResults()
+        if self._cloud_chunk_fails is None:
+            self._cloud_chunk_fails = {}
+        key = chunk_name or ','.join(mapping)
         try:
             results = await self.cloud.async_get_properties_for_mapping(self.did, mapping)
             if results is None:
                 raise MiCloudException('Cloud API returned None response, possible timeout or empty data')
         except MiCloudException as exc:
-            self._cloud_chunk_fails += 1
-            log = self.log.warning if self._cloud_chunk_fails == 3 else self.log.debug
-            log('Cloud chunk %s failed %s times: %s', list(mapping), self._cloud_chunk_fails, exc)
+            fails = self._cloud_chunk_fails.get(key, 0) + 1
+            self._cloud_chunk_fails[key] = fails
+            log = self.log.warning if fails == 3 else self.log.debug
+            log('Cloud chunk %s (%s) failed %s times: %s', key, list(mapping), fails, exc)
             result.errors = exc
             return result
-        if self._cloud_chunk_fails >= 3:
-            self.log.info('Cloud chunk %s succeeded again', list(mapping))
-        self._cloud_chunk_fails = 0
+        if self._cloud_chunk_fails.get(key, 0) >= 3:
+            self.log.info('Cloud chunk %s (%s) succeeded again', key, list(mapping))
+        self._cloud_chunk_fails.pop(key, None)
         results = self.normalize_miot_results(results)
         result.set_results(results, mapping)
         result.updater = 'cloud'
