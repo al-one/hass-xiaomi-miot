@@ -53,21 +53,28 @@ def parse_power_cost_records(records: list) -> list:
     return parsed
 
 
-def power_cost_calendar(now: datetime, records: list, offset: float | None) -> datetime:
-    """Compare HA's local calendar date with cloud day labels, not event times."""
+def normalize_power_cost_days(records: list, now: datetime, offset: float | None) -> None:
+    """Map cloud day labels to local midnight on the decoded, deduplicated copies."""
     if offset is None or not -24 < offset < 24:
-        return now
+        return
     zone = timezone(timedelta(hours=offset))
+    today = now.date()
+    first = today.replace(day=1)
     for record in records:
         try:
-            stamp = int(record.get('time', 0))
-            if stamp > 0 and datetime.fromtimestamp(stamp, zone).time() != time.min:
-                # Local timestamps or mixed formats: keep the original calendar.
-                return now
+            stamp = record.get('time')
+            label = datetime.fromtimestamp(int(stamp) if isinstance(stamp, str) else stamp, zone)
+            if label.time() == time.min:
+                record['time'] = int(label.replace(tzinfo=now.tzinfo).timestamp())
+                continue
+            local = label.astimezone(now.tzinfo)
+            if local.time() == time.min:
+                continue
+            # An unknown day can invalidate this month's sum, not unrelated labels.
+            if first <= label.date() <= today or first <= local.date() <= today:
+                record['time'] = None
         except (TypeError, ValueError, OverflowError, OSError):
-            continue
-    # Keep today's local date even when the label zone is already a day ahead.
-    return now.replace(tzinfo=zone)
+            record['time'] = None
 
 
 def power_cost_record_dates(records: list, now: datetime) -> tuple[set, set]:

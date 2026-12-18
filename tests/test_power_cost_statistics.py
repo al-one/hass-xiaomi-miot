@@ -404,11 +404,12 @@ def energy_zone(request, fixed_energy_time):
         dt_util.set_default_time_zone(original)
 
 
+@pytest.mark.parametrize('mixed', [False, True])
 @pytest.mark.parametrize('instant, early_next_day', [
     ('2026-12-15T09:43:00+02:00', False),
     ('2026-12-15T21:30:00+02:00', True),
 ])
-async def test_v2eur_cloud_day_labels(hass, freezer, energy_zone, instant, early_next_day):
+async def test_v2eur_cloud_day_labels(hass, freezer, energy_zone, instant, early_next_day, mixed):
     """#3060: cloud midnight +08 labels a local day, not an instant in Sofia."""
     freezer.move_to(instant)
     records = [
@@ -418,6 +419,9 @@ async def test_v2eur_cloud_day_labels(hass, freezer, energy_zone, instant, early
     ]
     if early_next_day:
         records.insert(0, {'time': 1797350400, 'value': '[40]'})
+    if mixed:
+        # A November timestamp off by one minute must not reassign December.
+        records.insert(0, {'time': 1795968060, 'value': '[99]'})
     device = cloud_device(hass, [{'code': 0, 'result': records}], model='cuco.plug.v2eur')
     attrs = await device.update_cloud_statistics()
     assert attrs == {'power_cost_today': 30, 'power_cost_month': 60}
@@ -425,6 +429,21 @@ async def test_v2eur_cloud_day_labels(hass, freezer, energy_zone, instant, early
     assert coverage['dates'] == {datetime(2026, 12, d).date() for d in (1, 14, 15)}
     device.cloud.async_request_api.assert_awaited_once()
     assert records[-1] == {'time': 1796054400, 'value': '[10]'}
+
+
+@pytest.mark.parametrize('stamp, expected', [
+    (1797199200, {'power_cost_today': 30, 'power_cost_month': 60}),  # Dec 14 local midnight
+    (1797285600, {}),  # Dec 15 local midnight: same day, distinct raw timestamp
+    (1796313660, {'power_cost_today': 30}),  # Neither midnight: withhold the month
+    (1796054460, {'power_cost_today': 30}),  # Dec 1 at 00:01 UTC+8, still November locally
+])
+async def test_v2eur_mixed_records(hass, freezer, energy_zone, stamp, expected):
+    freezer.move_to('2026-12-15T09:43:00+02:00')
+    label = {'time': 1797264000, 'value': '[30]'}
+    other = {'time': stamp, 'value': '[30]'}
+    device = cloud_device(hass, [{'result': [label, other, label]}], model='cuco.plug.v2eur')
+    assert await device.update_cloud_statistics() == expected
+    assert label == {'time': 1797264000, 'value': '[30]'}
 
 
 @pytest.mark.parametrize('energy_zone, instant, stamp', [

@@ -46,8 +46,8 @@ from .utils import (
     normalize_power_cost_value,
     power_cost_decreased,
     parse_power_cost_records,
+    normalize_power_cost_days,
     power_cost_record_dates,
-    power_cost_calendar,
     power_cost_period,
     update_attrs_with_suffix,
 )
@@ -1552,15 +1552,14 @@ class Device(CustomConfigHelper):
             elif tpl := c.get('template'):
                 if power_cost:
                     records = parse_power_cost_records(rdt['result'])
-                    calendar = sampled_at
                     if c.get('type', 'stat_day_v3') == 'stat_day_v3':
                         offset = self.custom_config_number('stat_power_cost_day_offset')
-                        calendar = power_cost_calendar(sampled_at, records, offset)
-                    rdt = {**rdt, 'result': records, 'power_cost_now': calendar}
+                        normalize_power_cost_days(records, sampled_at, offset)
+                    rdt = {**rdt, 'result': records, 'power_cost_now': sampled_at}
                 try:
                     rls = template(tpl, self.hass).async_render(rdt or {})
                     if power_cost and isinstance(rls, dict):
-                        rls = self._validate_power_cost_coverage(c, records, rls, calendar)
+                        rls = self._validate_power_cost_coverage(c, records, rls, sampled_at)
                 except TemplateError:
                     self.log.warning('Ignore invalid statistics template data: %s', c['key'])
                     if not power_cost:
