@@ -644,6 +644,7 @@ DEVICE_CUSTOMIZES = {
         'number_properties': 'charging_protection.power,protect_time,max_power_limit.power',
         'sensor_attributes': 'power_cost_today,power_cost_month',
         'stat_power_cost_key': '11.1',
+        'stat_power_cost_day_offset': 8,  # Local days labelled at midnight UTC+8 (#3060)
     },
     'cuco.plug.v2eur:power_cost_today': {'value_ratio': 0.01},
     'cuco.plug.v2eur:power_cost_month': {'value_ratio': 0.01},
