@@ -9,7 +9,7 @@ import tzlocal
 import logging
 import fnmatch
 import voluptuous as vol
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta, timezone
 from typing import Type, Tuple, Optional, Callable, Set
 from functools import wraps
 from homeassistant.core import HomeAssistant, split_entity_id  # noqa
@@ -51,6 +51,23 @@ def parse_power_cost_records(records: list) -> list:
             seen.add(identity)
         parsed.append({**record, 'value': value})
     return parsed
+
+
+def power_cost_calendar(now: datetime, records: list, offset: float | None) -> datetime:
+    """Compare HA's local calendar date with cloud day labels, not event times."""
+    if offset is None or not -24 < offset < 24:
+        return now
+    zone = timezone(timedelta(hours=offset))
+    for record in records:
+        try:
+            stamp = int(record.get('time', 0))
+            if stamp > 0 and datetime.fromtimestamp(stamp, zone).time() != time.min:
+                # Local timestamps or mixed formats: keep the original calendar.
+                return now
+        except (TypeError, ValueError, OverflowError, OSError):
+            continue
+    # Keep today's local date even when the label zone is already a day ahead.
+    return now.replace(tzinfo=zone)
 
 
 def power_cost_record_dates(records: list, now: datetime) -> tuple[set, set]:

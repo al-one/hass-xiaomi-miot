@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta
 from types import SimpleNamespace, MethodType
 from unittest.mock import AsyncMock, Mock, patch
+from zoneinfo import ZoneInfo
 
 import pytest
 from homeassistant.core import State
@@ -192,10 +193,10 @@ def test_independent_periods_accept_only_matching_resets():
     assert attrs['power_cost_today'] == 16.8
 
 
-def cloud_device(hass, responses):
+def cloud_device(hass, responses, model='test.plug'):
     entry = SimpleNamespace(hass=hass, id='test-entry', cloud=None,
                             get_config=lambda key=None, default=None: default)
-    device = Device(DeviceInfo({'did': 'test-device', 'model': 'test.plug',
+    device = Device(DeviceInfo({'did': 'test-device', 'model': model,
                                 'mac': 'aa:bb:cc:dd:ee:ff'}), entry)
     device.cloud = SimpleNamespace(async_request_api=AsyncMock(side_effect=responses))
     device.dispatch = Mock()
@@ -381,7 +382,6 @@ async def test_missing_today_platform_recovers_without_recreating_entities(hass,
 @pytest.mark.parametrize('zone', ['Asia/Shanghai', 'America/New_York'])
 @pytest.mark.parametrize('instant', ['2026-03-08T03:05:00', '2026-11-01T01:30:00'])
 def test_coverage_uses_local_dates_and_ignores_other_periods(zone, instant):
-    from zoneinfo import ZoneInfo
     now = datetime.fromisoformat(instant).replace(tzinfo=ZoneInfo(zone))
     midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
     records = parse_power_cost_records([
@@ -392,6 +392,80 @@ def test_coverage_uses_local_dates_and_ignores_other_periods(zone, instant):
         {'time': int(midnight.timestamp()), 'value': '[null]'},
     ])
     assert power_cost_record_dates(records, now) == ({now.date()}, set())
+
+
+@pytest.fixture
+def energy_zone(request, fixed_energy_time):
+    original = dt_util.DEFAULT_TIME_ZONE
+    dt_util.set_default_time_zone(ZoneInfo(getattr(request, 'param', 'Europe/Sofia')))
+    try:
+        yield
+    finally:
+        dt_util.set_default_time_zone(original)
+
+
+@pytest.mark.parametrize('instant, early_next_day', [
+    ('2026-12-15T09:43:00+02:00', False),
+    ('2026-12-15T21:30:00+02:00', True),
+])
+async def test_v2eur_cloud_day_labels(hass, freezer, energy_zone, instant, early_next_day):
+    """#3060: cloud midnight +08 labels a local day, not an instant in Sofia."""
+    freezer.move_to(instant)
+    records = [
+        {'time': 1797264000, 'value': '[30]'},  # Dec 15
+        {'time': 1797177600, 'value': '[20]'},  # Dec 14
+        {'time': 1796054400, 'value': '[10]'},  # Dec 1
+    ]
+    if early_next_day:
+        records.insert(0, {'time': 1797350400, 'value': '[40]'})
+    device = cloud_device(hass, [{'code': 0, 'result': records}], model='cuco.plug.v2eur')
+    attrs = await device.update_cloud_statistics()
+    assert attrs == {'power_cost_today': 30, 'power_cost_month': 60}
+    coverage = device.data['_power_cost_coverage'][('stat_day_v3', '11.1', 32, 31)]
+    assert coverage['dates'] == {datetime(2026, 12, d).date() for d in (1, 14, 15)}
+    device.cloud.async_request_api.assert_awaited_once()
+    assert records[-1] == {'time': 1796054400, 'value': '[10]'}
+
+
+@pytest.mark.parametrize('energy_zone, instant, stamp', [
+    ('Europe/Sofia', '2026-12-01T00:01:00+02:00', 1796054400),
+    ('Europe/Sofia', '2026-03-29T04:15:00+03:00', 1774713600),
+    ('Europe/Sofia', '2026-10-25T03:15:00+02:00', 1792857600),
+    ('Asia/Shanghai', '2026-12-15T09:43:00+08:00', 1797264000),
+    ('Asia/Tokyo', '2026-12-15T00:10:00+09:00', 1797260400),  # Actual local midnight
+], indirect=['energy_zone'])
+async def test_v2eur_midnight_and_dst(hass, freezer, energy_zone, instant, stamp):
+    freezer.move_to(instant)
+    record = {'time': stamp, 'value': '[0]'}
+    device = cloud_device(hass, [{'result': [record, record]}], model='cuco.plug.v2eur')
+    assert await device.update_cloud_statistics() == {'power_cost_today': 0, 'power_cost_month': 0}
+
+
+@pytest.mark.parametrize('model, kind', [
+    ('test.plug', 'stat_day_v3'),
+    ('cuco.plug.v2eur', 'stat_day'),
+    ('cuco.plug.v2eur', 'total_day'),
+])
+async def test_other_statistics_keep_local_timestamps(hass, freezer, energy_zone, model, kind):
+    freezer.move_to('2026-12-15T09:43:00+02:00')
+    device = cloud_device(hass, [{'result': [{'time': 1797264000, 'value': '[3]'}]}], model)
+    command = {**energy_command('11.1'), 'type': kind}
+    assert await device.update_cloud_statistics([command]) == {'power_cost_month': 3}
+
+
+async def test_daily_keys_share_the_post_request_calendar(hass, freezer, energy_zone):
+    freezer.move_to('2026-12-31T23:59:59+02:00')
+
+    async def request(api, params):
+        if params['key'] == '11.1':
+            return {'result': [{'time': 1798646400, 'value': '[30]'}]}
+        freezer.move_to('2027-01-01T00:00:01+02:00')
+        return {'result': [{'time': 1798732800, 'value': '[2]'}]}
+
+    device = cloud_device(hass, request, model='cuco.plug.v2eur')
+    attrs = await device.update_cloud_statistics([energy_command('11.1'), energy_command('3.1')])
+    assert attrs == {'power_cost_today_2': 2, 'power_cost_month_2': 2}
+    assert 'power_cost_today' not in device.props
 
 
 async def test_daily_coverage_is_independent_between_statistics_keys(hass):
@@ -492,7 +566,6 @@ def test_period_change_accepts_nonzero_first_sample(key, new_value):
 @pytest.mark.parametrize('zone', ['Asia/Shanghai', 'America/New_York'])
 @pytest.mark.parametrize('instant', ['2026-01-01T00:00:00', '2028-02-29T12:00:00', '2026-03-08T03:05:00', '2026-11-01T01:30:00'])
 def test_daily_template_uses_local_calendar_boundaries(hass, freezer, zone, instant):
-    from zoneinfo import ZoneInfo
     original_zone = dt_util.DEFAULT_TIME_ZONE
     dt_util.set_default_time_zone(ZoneInfo(zone))
     now = datetime.fromisoformat(instant).replace(tzinfo=ZoneInfo(zone))
