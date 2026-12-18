@@ -204,6 +204,9 @@
             "power_cost_today": {
                 "name": "日电量"
             },
+            "eaten_today": {
+                "name": "今日进食"
+            },
             "power_cost_month": {
                 "name": "月电量"
             },
