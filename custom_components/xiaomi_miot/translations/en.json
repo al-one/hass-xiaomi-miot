@@ -158,6 +158,7 @@
             "invalid_auth": "Xiaomi rejected the credentials.\n{tip}",
             "need_captcha": "Captcha is required.",
             "save_failed": "Failed to save refreshed credentials. Please retry.",
+            "invalid_yaml": "Customizes YAML must be a mapping (key: value).",
             "unknown": "Unexpected error.",
             "cannot_send_verify": "Unable to send the verification code. Try again later.",
             "verify_invalid": "The verification code was rejected. Check the code sent by this integration.",
