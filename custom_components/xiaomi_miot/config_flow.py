@@ -35,9 +35,13 @@ from . import (
 )
 from .core.utils import (
     DeviceException,
+    filter_customize_overrides,
+    get_builtin_customize_via_entity,
+    get_builtin_customize_via_model,
     get_customize_via_entity,
     get_customize_via_model,
     in_china,
+    sanitize_customize_for_yaml,
     async_analytics_track_event,
 )
 from .core.const import SUPPORTED_DOMAINS, CLOUD_SERVERS, CONF_XIAOMI_CLOUD, HA_VERSION
@@ -845,6 +849,8 @@ class XiaomiMiotFlowHandler(config_entries.ConfigFlow, BaseFlowHandler, domain=D
         entry = await self.async_set_unique_id(f'{DOMAIN}-customizes')
         entry_data = copy.deepcopy(dict(entry.data) if entry else {})
         customizes = {}
+        saved_customizes = {}
+        builtin_customizes = {}
         errors = {}
         schema = {}
         user_input = user_input or {}
@@ -893,7 +899,36 @@ class XiaomiMiotFlowHandler(config_entries.ConfigFlow, BaseFlowHandler, domain=D
             if reset:
                 entry_data[via].pop(customize_key, None)
             elif self.context.get('yaml_mode'):
-                yml = user_input.get('yaml_customizes') or {}
+                raw_yml = user_input.get('yaml_customizes')
+                if via == 'customizing_entity':
+                    ent = self.hass.data[DOMAIN].get('entities', {}).get(customize_key)
+                    builtin = get_builtin_customize_via_entity(ent)
+                else:
+                    builtin = get_builtin_customize_via_model(customize_key)
+                if raw_yml is not None and not isinstance(raw_yml, dict):
+                    errors['yaml_customizes'] = 'invalid_yaml'
+                    self.context['last_step'] = True
+                    self.context['customize_key'] = customize_key
+                    self.context['yaml_mode'] = True
+                    saved_customizes = copy.deepcopy(entry_data.get(via, {}).get(customize_key) or {})
+                    saved_customizes.pop('extend_miot_specs', None)
+                    yaml_default = filter_customize_overrides(saved_customizes, builtin)
+                    tip = customize_key
+                    if safe_builtin := sanitize_customize_for_yaml(builtin):
+                        label = '内置默认配置（仅供参考）' if in_china(self.hass) else 'Built-in defaults (read-only)'
+                        tip += f'\n\n{label}\n```yaml\n{yaml.dump(safe_builtin)}\n```'
+                    return self.async_show_form(
+                        step_id='customizing',
+                        data_schema=vol.Schema({
+                            vol.Optional('yaml_customizes', default=yaml_default): ObjectSelector(),
+                        }),
+                        errors=errors,
+                        description_placeholders={'tip': tip},
+                        last_step=True,
+                    )
+                yml = dict(raw_yml or {})
+                yml.pop('extend_miot_specs', None)
+                yml = filter_customize_overrides(yml, builtin)
                 if yml:
                     customize_data[customize_key] = yml
                 else:
@@ -918,9 +953,11 @@ class XiaomiMiotFlowHandler(config_entries.ConfigFlow, BaseFlowHandler, domain=D
 
         elif via == 'customizing_entity':
             if entity := user_input.get('entity'):
-                customizes = entry_data.get(via, {}).get(entity) or {}
+                saved_customizes = copy.deepcopy(entry_data.get(via, {}).get(entity) or {})
+                customizes = copy.deepcopy(saved_customizes)
                 ent = self.hass.data[DOMAIN].get('entities', {}).get(entity)
-                model = ent.model or ''
+                model = ent.model or '' if ent else ''
+                builtin_customizes = get_builtin_customize_via_entity(ent)
                 for k, v in (get_customize_via_entity(ent) or {}).items():
                     customizes.setdefault(k, v)
                 state = self.hass.states.get(entity)
@@ -965,7 +1002,9 @@ class XiaomiMiotFlowHandler(config_entries.ConfigFlow, BaseFlowHandler, domain=D
         elif via == 'customizing_device':
             model = user_input.get('model_specified') or user_input.get('model')
             if model:
-                customizes = entry_data.get(via, {}).get(model) or {}
+                saved_customizes = copy.deepcopy(entry_data.get(via, {}).get(model) or {})
+                customizes = copy.deepcopy(saved_customizes)
+                builtin_customizes = get_builtin_customize_via_model(model)
                 for k, v in (get_customize_via_model(model) or {}).items():
                     customizes.setdefault(k, v)
                 if '*' in model or ':' in model:
@@ -1011,11 +1050,16 @@ class XiaomiMiotFlowHandler(config_entries.ConfigFlow, BaseFlowHandler, domain=D
                 tip += f'\n\n无可用的自定义选项。' if in_china(self.hass) else f'\n\nNo customizable options are available.'
 
             customizes.pop('extend_miot_specs', None)
+            saved_customizes.pop('extend_miot_specs', None)
             self.context['yaml_mode'] = user_input.get('yaml_mode')
             if self.context['yaml_mode']:
+                yaml_default = filter_customize_overrides(saved_customizes, builtin_customizes)
                 schema.update({
-                    vol.Optional('yaml_customizes', default=customizes): ObjectSelector(),
+                    vol.Optional('yaml_customizes', default=yaml_default): ObjectSelector(),
                 })
+                if safe_builtin := sanitize_customize_for_yaml(builtin_customizes):
+                    label = '内置默认配置（仅供参考）' if in_china(self.hass) else 'Built-in defaults (read-only)'
+                    tip += f'\n\n{label}\n```yaml\n{yaml.dump(safe_builtin)}\n```'
             else:
                 if 'bool2selects' in options:
                     options['bool2selects'] = cv.multi_select(dict(zip(bool2selects, bool2selects)))
