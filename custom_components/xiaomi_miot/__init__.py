@@ -33,6 +33,7 @@ from homeassistant.helpers.entity_component import EntityComponent
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.helpers.reload import async_integration_yaml_config
 from homeassistant.helpers.service import async_register_admin_service
+from homeassistant.exceptions import HomeAssistantError
 import homeassistant.helpers.device_registry as dr
 import homeassistant.helpers.config_validation as cv
 
@@ -76,6 +77,17 @@ XIAOMI_MIIO_SERVICE_SCHEMA = vol.Schema(
         vol.Optional(ATTR_ENTITY_ID): cv.entity_ids,
     },
 )
+
+ACPARTNER_SCENE_TARGET = vol.All(cv.entity_ids, vol.Length(min=1, max=1))
+ACPARTNER_SCENE_ID = vol.All(vol.Any(int, str), vol.Coerce(str), vol.Match(r'^[1-9][0-9]*$'))
+ACPARTNER_SCENE_FIELDS = {
+    vol.Optional('name'): vol.All(cv.string, vol.Length(min=1)),
+    vol.Exclusive('days', 'repeat'): vol.All(int, vol.Range(min=1, max=127)),
+    vol.Exclusive('date', 'repeat'): cv.date,
+    vol.Optional('enabled'): cv.boolean,
+}
+ACPARTNER_SCENE_HOUR = vol.All(int, vol.Range(min=0, max=23))
+ACPARTNER_SCENE_MINUTE = vol.All(int, vol.Range(min=0, max=59))
 
 SERVICE_TO_METHOD_BASE = {
     'send_command': {
@@ -153,6 +165,39 @@ SERVICE_TO_METHOD_BASE = {
                 vol.Optional('did', default=''): cv.string,
                 vol.Optional('throw', default=False): cv.boolean,
             },
+        ),
+    },
+    'acpartner_alarm_scene': {
+        'method': 'async_acpartner_alarm_scene',
+        'single_entity': True,
+        'schema': vol.Any(
+            vol.Schema({
+                vol.Required(ATTR_ENTITY_ID): ACPARTNER_SCENE_TARGET,
+                vol.Required('operation'): 'list',
+            }),
+            vol.Schema({
+                vol.Required(ATTR_ENTITY_ID): ACPARTNER_SCENE_TARGET,
+                vol.Required('operation'): 'create',
+                vol.Required('hour'): ACPARTNER_SCENE_HOUR,
+                vol.Required('minute'): ACPARTNER_SCENE_MINUTE,
+                **ACPARTNER_SCENE_FIELDS,
+            }),
+            vol.All(
+                vol.Schema({
+                    vol.Required(ATTR_ENTITY_ID): ACPARTNER_SCENE_TARGET,
+                    vol.Required('operation'): 'update',
+                    vol.Required('us_id'): ACPARTNER_SCENE_ID,
+                    vol.Optional('hour'): ACPARTNER_SCENE_HOUR,
+                    vol.Optional('minute'): ACPARTNER_SCENE_MINUTE,
+                    **ACPARTNER_SCENE_FIELDS,
+                }),
+                cv.has_at_least_one_key('hour', 'minute', 'days', 'date', 'name', 'enabled'),
+            ),
+            vol.Schema({
+                vol.Required(ATTR_ENTITY_ID): ACPARTNER_SCENE_TARGET,
+                vol.Required('operation'): 'disable',
+                vol.Required('us_id'): ACPARTNER_SCENE_ID,
+            }),
         ),
     },
     'request_xiaomi_api': {
@@ -446,6 +491,10 @@ def bind_services_to_entries(hass, services):
                 for eid in entity_ids
                 if eid in hass.data[DOMAIN].get('entities', {})
             ]
+        if method.get('single_entity'):
+            if len(target_entities) != 1 or not hasattr(target_entities[0], fun):
+                raise HomeAssistantError('The target entity does not support this Xiaomi Miot action')
+            return await getattr(target_entities[0], fun)(**params)
         if not target_entities:
             _LOGGER.warning('Call service failed: Entities not found for %s', entity_ids)
         else:
