@@ -8,6 +8,7 @@ from homeassistant.const import (
     CONF_TOKEN,
 )
 from homeassistant.components import remote, persistent_notification
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.components.remote import (
     DOMAIN as ENTITY_DOMAIN,
     RemoteEntity,
@@ -53,7 +54,9 @@ async def async_setup_platform(hass, config, async_add_entities, discovery_info=
     if isinstance(spec, MiotSpec):
         host = config.get(CONF_HOST)
         token = config.get(CONF_TOKEN)
-        if spec.name in ['remote_control', 'ir_remote_control']:
+        if model == 'lumi.acpartner.v3':
+            entities.append(AcpartnerRemoteEntity(config, spec))
+        elif spec.name in ['remote_control', 'ir_remote_control']:
             if 'chuangmi.remote.' in model or 'chuangmi.ir.' in model:
                 ChuangmiIr = await hass.async_add_executor_job(import_miio_chuangmi_remote)
                 device = ChuangmiIr(host, token)
@@ -65,7 +68,6 @@ async def async_setup_platform(hass, config, async_add_entities, discovery_info=
             'xiaomi.wifispeaker.oh2p',
             'lumi.acpartner.v1',
             'lumi.acpartner.v2',
-            'lumi.acpartner.v3',
             'lumi.acpartner.mcn04',
         ]:
             entities.append(MiotRemoteEntity(config, spec))
@@ -242,3 +244,141 @@ class MiotRemoteEntity(MiotEntity, RemoteEntity):
         if key:
             return await self.async_send_cloud_command(did, key)
         return False
+
+
+
+class AcpartnerRemoteEntity(MiotRemoteEntity):
+    """Alarm clock support for the Aqara AC Partner v3."""
+
+    _scene_identify = 'lumi_gateway_clock_timer'
+    _scene_type = 8
+    _scene_method = 'play_alarm_clock'
+
+    def __init__(self, config, miot_spec: MiotSpec):
+        super().__init__(config, miot_spec)
+        self._alarm_lock = asyncio.Lock()
+
+    async def _async_scene_request(self, api, data):
+        response = await self.async_request_xiaomi_api(api, data=data)
+        if not isinstance(response, dict) or response.get('code') != 0 or response.get('error'):
+            raise HomeAssistantError(f'Xiaomi cloud did not complete {api}')
+        return response.get('result')
+
+    async def _async_list_alarm_scenes(self, did):
+        result = await self._async_scene_request('scene/list', {
+            'did': did, 'st_id': self._scene_type, 'identify': self._scene_identify,
+        })
+        if isinstance(result, dict):
+            result = list(result.values())
+        if not isinstance(result, list):
+            raise HomeAssistantError('Xiaomi cloud returned an invalid alarm scene list')
+        return {
+            str(scene['us_id']): scene
+            for scene in result
+            if isinstance(scene, dict)
+            and scene.get('us_id')
+            and scene.get('st_id') == self._scene_type
+            and scene.get('identify') == self._scene_identify
+            and scene.get('authed') == [did]
+            and isinstance(scene.get('setting'), dict)
+            and scene['setting'].get('on_method') == self._scene_method
+        }
+
+    @staticmethod
+    def _alarm_scene_response(scene):
+        setting = scene['setting']
+        return {
+            'us_id': str(scene['us_id']),
+            'name': scene.get('name', ''),
+            'schedule': setting.get('on_time'),
+            'enabled': str(setting.get('enable_timer')) == '1',
+        }
+
+    @staticmethod
+    def _alarm_schedule(schedule, hour, minute, days):
+        parts = schedule.split() if isinstance(schedule, str) else []
+        if len(parts) != 5:
+            raise HomeAssistantError('The alarm scene does not have a supported schedule')
+        if hour is not None:
+            parts[1] = str(hour)
+        if minute is not None:
+            parts[0] = str(minute)
+        if days is not None:
+            # The action uses Monday=bit 0. Cron uses Sunday=0.
+            weekdays = ','.join(str((index + 1) % 7) for index in range(7) if days & (1 << index))
+            parts[2:] = ['*', '*', '*' if days == 127 else weekdays]
+        return ' '.join(parts)
+
+    async def async_acpartner_alarm_scene(
+        self, operation, us_id=None, hour=None, minute=None, days=None, name=None, enabled=None,
+    ):
+        did = str(self.miot_did or '')
+        if not did:
+            raise HomeAssistantError('Xiaomi cloud device ID is unavailable')
+        async with self._alarm_lock:
+            scenes = await self._async_list_alarm_scenes(did)
+            if operation == 'list':
+                return {'alarms': [self._alarm_scene_response(scene) for scene in scenes.values()]}
+            if operation == 'create':
+                return await self._async_create_alarm_scene(did, scenes, hour, minute, days, name, enabled)
+
+            if us_id not in scenes:
+                raise HomeAssistantError('Alarm scene ID was not found on the target AC Partner')
+            scene = scenes[us_id]
+            setting = dict(scene['setting'])
+            if operation == 'disable':
+                enabled = False
+            if enabled is not None:
+                setting['enable_timer'] = '1' if enabled else '0'
+            if any(value is not None for value in (hour, minute, days)):
+                setting['on_time'] = self._alarm_schedule(setting.get('on_time'), hour, minute, days)
+            return await self._async_save_alarm_scene(
+                did, us_id, scene['name'] if name is None else name, setting, scenes,
+            )
+
+    async def _async_create_alarm_scene(self, did, scenes, hour, minute, days, name, enabled):
+        schedule = self._alarm_schedule('0 0 * * *', hour, minute, days)
+        setting = {
+            'enable_timer': '0' if enabled is False else '1',
+            'enable_timer_on': '1',
+            'enable_timer_off': '0',
+            'on_time': schedule,
+            'off_time': schedule,
+            'on_method': self._scene_method,
+            'off_method': self._scene_method,
+            'on_param': ['on', '20', 50],
+            'off_param': '',
+            'on_filter': '',
+            'off_filter': '',
+            'timer_type': '0',
+        }
+        return await self._async_save_alarm_scene(did, '0', name or 'Alarm', setting, scenes)
+
+    async def _async_save_alarm_scene(self, did, us_id, name, setting, previous):
+        data = {
+            'did': did, 'st_id': self._scene_type, 'identify': self._scene_identify,
+            'authed': [did], 'us_id': us_id, 'name': name, 'setting': setting,
+        }
+        try:
+            reply = await self._async_scene_request('scene/edit', data)
+        except (HomeAssistantError, MiCloudException) as exc:
+            raise HomeAssistantError('Alarm scene write outcome is uncertain. List alarms before retrying.') from exc
+        if not isinstance(reply, dict) or reply.get('status') != 0 or not reply.get('us_id'):
+            raise HomeAssistantError('Xiaomi did not acknowledge the alarm scene write. List alarms before retrying.')
+        saved_id = str(reply['us_id'])
+        if (us_id == '0' and saved_id in previous) or (us_id != '0' and saved_id != us_id):
+            raise HomeAssistantError('Xiaomi returned an unexpected alarm scene ID. List alarms before retrying.')
+        try:
+            saved = (await self._async_list_alarm_scenes(did)).get(saved_id)
+        except (HomeAssistantError, MiCloudException) as exc:
+            raise HomeAssistantError('Alarm scene was saved, but readback failed. List alarms before retrying.') from exc
+        # Xiaomi may mirror on_time into off_time when the off trigger is disabled.
+        expected = dict(setting)
+        if expected.get('enable_timer_off') == '0':
+            expected.pop('off_time', None)
+        if (
+            saved is None or saved.get('name') != name
+            or any(saved['setting'].get(key) != value for key, value in expected.items())
+        ):
+            raise HomeAssistantError('Alarm scene readback did not match the requested settings')
+        return self._alarm_scene_response(saved)

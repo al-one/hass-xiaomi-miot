@@ -282,6 +282,56 @@ get_bindkey:
       selector:
         text:
 
+acpartner_alarm_scene:
+  name: AC Partner scheduled alarms
+  description: List, create, update, or disable Xiaomi Home alarm scenes for an Aqara AC Partner v3.
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          integration: xiaomi_miot
+          domain: remote
+    operation:
+      required: true
+      selector:
+        select:
+          options:
+            - list
+            - create
+            - update
+            - disable
+    us_id:
+      description: Scene ID returned by list or create. Required for update and disable.
+      selector:
+        text:
+    hour:
+      description: Alarm hour, required for create.
+      selector:
+        number:
+          min: 0
+          max: 23
+    minute:
+      description: Alarm minute, required for create.
+      selector:
+        number:
+          min: 0
+          max: 59
+    days:
+      description: Weekly repeat mask (Monday=1 through Sunday=64). Defaults to daily on create.
+      selector:
+        number:
+          min: 1
+          max: 127
+    name:
+      description: Alarm name.
+      selector:
+        text:
+    enabled:
+      description: Whether the alarm is enabled. Defaults to enabled on create.
+      selector:
+        boolean:
+
 request_xiaomi_api:
   description: Request xiaomi cloud api.
   fields:

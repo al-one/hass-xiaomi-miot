@@ -327,6 +327,23 @@ data:
   username: 80001234 # Xiaomi Account ID / Email / Phone
 ```
 
+#### [`xiaomi_miot.acpartner_alarm_scene`](https://my.home-assistant.io/redirect/developer_call_service/?service=xiaomi_miot.acpartner_alarm_scene)
+
+Manage the Xiaomi Home scheduled alarm list for an Aqara AC Partner v3
+(`lumi.acpartner.v3`). Target the device's Xiaomi Miot `remote` entity.
+Use `operation: list` to get each alarm's `us_id`, name, enabled state, and
+schedule as a five-field cron expression in the device's time zone.
+
+- `create` requires `hour` and `minute`. It creates an enabled daily alarm
+  by default. Use `days` to choose a weekly repeat mask (Monday = 1 through
+  Sunday = 64), or pass `enabled: false` to create it disabled.
+- `update` requires `us_id` and at least one of `hour`, `minute`, `days`,
+  `name`, or `enabled`. Omitted fields retain their current values.
+- `disable` requires `us_id` and retains the alarm in Xiaomi Home.
+
+List and write operations return scene IDs as strings. Writes verify the
+saved scene by reading it back from Xiaomi Cloud.
+
 #### [`xiaomi_miot.request_xiaomi_api`](https://my.home-assistant.io/redirect/developer_call_service/?service=xiaomi_miot.request_xiaomi_api)
 ```yaml
 service: xiaomi_miot.request_xiaomi_api
