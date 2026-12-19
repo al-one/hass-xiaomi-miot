@@ -335,11 +335,15 @@ Use `operation: list` to get each alarm's `us_id`, name, enabled state, and
 schedule as a five-field cron expression in the device's time zone.
 
 - `create` requires `hour` and `minute`. It creates an enabled daily alarm
-  by default. Use `days` to choose a weekly repeat mask (Monday = 1 through
-  Sunday = 64), or pass `enabled: false` to create it disabled.
+  by default. Use `days` for a weekly repeat mask (Monday = 1 through Sunday = 64)
+  or `date` (`YYYY-MM-DD`) for a one-time alarm. Use `enabled: false` to create it disabled.
 - `update` requires `us_id` and at least one of `hour`, `minute`, `days`,
-  `name`, or `enabled`. Omitted fields retain their current values.
+  `date`, `name`, or `enabled`. Omitted fields retain their current values.
 - `disable` requires `us_id` and retains the alarm in Xiaomi Home.
+
+Use either `date` or `days`. A date must be in the next 365 days because
+Xiaomi stores only month and day. On update, a new `date` uses the current
+hour and minute unless either is supplied.
 
 List and write operations return scene IDs as strings. Writes verify the
 saved scene by reading it back from Xiaomi Cloud.

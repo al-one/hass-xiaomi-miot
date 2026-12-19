@@ -1,6 +1,7 @@
 """Support remote entity for Xiaomi Miot."""
 import logging
 import asyncio
+from datetime import datetime, time, timedelta
 from functools import partial
 
 from homeassistant.const import (
@@ -9,6 +10,7 @@ from homeassistant.const import (
 )
 from homeassistant.components import remote, persistent_notification
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util import dt
 from homeassistant.components.remote import (
     DOMAIN as ENTITY_DOMAIN,
     RemoteEntity,
@@ -295,7 +297,7 @@ class AcpartnerRemoteEntity(MiotRemoteEntity):
         }
 
     @staticmethod
-    def _alarm_schedule(schedule, hour, minute, days):
+    def _alarm_schedule(schedule, hour, minute, days, date):
         parts = schedule.split() if isinstance(schedule, str) else []
         if len(parts) != 5:
             raise HomeAssistantError('The alarm scene does not have a supported schedule')
@@ -303,14 +305,24 @@ class AcpartnerRemoteEntity(MiotRemoteEntity):
             parts[1] = str(hour)
         if minute is not None:
             parts[0] = str(minute)
-        if days is not None:
+        if date is not None:
+            try:
+                alarm_at = datetime.combine(date, time(int(parts[1]), int(parts[0])))
+            except ValueError as exc:
+                raise HomeAssistantError('A date alarm requires a specific hour and minute') from exc
+            # Xiaomi stores month and day without a year.
+            remaining = alarm_at - dt.now().replace(tzinfo=None)
+            if not timedelta(0) < remaining <= timedelta(days=365):
+                raise HomeAssistantError('Alarm date and time must be in the next 365 days')
+            parts[2:] = [str(date.day), str(date.month), '*']
+        elif days is not None:
             # The action uses Monday=bit 0. Cron uses Sunday=0.
             weekdays = ','.join(str((index + 1) % 7) for index in range(7) if days & (1 << index))
             parts[2:] = ['*', '*', '*' if days == 127 else weekdays]
         return ' '.join(parts)
 
     async def async_acpartner_alarm_scene(
-        self, operation, us_id=None, hour=None, minute=None, days=None, name=None, enabled=None,
+        self, operation, us_id=None, hour=None, minute=None, days=None, date=None, name=None, enabled=None,
     ):
         did = str(self.miot_did or '')
         if not did:
@@ -320,7 +332,9 @@ class AcpartnerRemoteEntity(MiotRemoteEntity):
             if operation == 'list':
                 return {'alarms': [self._alarm_scene_response(scene) for scene in scenes.values()]}
             if operation == 'create':
-                return await self._async_create_alarm_scene(did, scenes, hour, minute, days, name, enabled)
+                return await self._async_create_alarm_scene(
+                    did, scenes, hour, minute, days, date, name, enabled,
+                )
 
             if us_id not in scenes:
                 raise HomeAssistantError('Alarm scene ID was not found on the target AC Partner')
@@ -330,14 +344,16 @@ class AcpartnerRemoteEntity(MiotRemoteEntity):
                 enabled = False
             if enabled is not None:
                 setting['enable_timer'] = '1' if enabled else '0'
-            if any(value is not None for value in (hour, minute, days)):
-                setting['on_time'] = self._alarm_schedule(setting.get('on_time'), hour, minute, days)
+            if any(value is not None for value in (hour, minute, days, date)):
+                setting['on_time'] = self._alarm_schedule(
+                    setting.get('on_time'), hour, minute, days, date,
+                )
             return await self._async_save_alarm_scene(
                 did, us_id, scene['name'] if name is None else name, setting, scenes,
             )
 
-    async def _async_create_alarm_scene(self, did, scenes, hour, minute, days, name, enabled):
-        schedule = self._alarm_schedule('0 0 * * *', hour, minute, days)
+    async def _async_create_alarm_scene(self, did, scenes, hour, minute, days, date, name, enabled):
+        schedule = self._alarm_schedule('0 0 * * *', hour, minute, days, date)
         setting = {
             'enable_timer': '0' if enabled is False else '1',
             'enable_timer_on': '1',

@@ -82,7 +82,8 @@ ACPARTNER_SCENE_TARGET = vol.All(cv.entity_ids, vol.Length(min=1, max=1))
 ACPARTNER_SCENE_ID = vol.All(vol.Any(int, str), vol.Coerce(str), vol.Match(r'^[1-9][0-9]*$'))
 ACPARTNER_SCENE_FIELDS = {
     vol.Optional('name'): vol.All(cv.string, vol.Length(min=1)),
-    vol.Optional('days'): vol.All(int, vol.Range(min=1, max=127)),
+    vol.Exclusive('days', 'repeat'): vol.All(int, vol.Range(min=1, max=127)),
+    vol.Exclusive('date', 'repeat'): cv.date,
     vol.Optional('enabled'): cv.boolean,
 }
 ACPARTNER_SCENE_HOUR = vol.All(int, vol.Range(min=0, max=23))
@@ -190,7 +191,7 @@ SERVICE_TO_METHOD_BASE = {
                     vol.Optional('minute'): ACPARTNER_SCENE_MINUTE,
                     **ACPARTNER_SCENE_FIELDS,
                 }),
-                cv.has_at_least_one_key('hour', 'minute', 'days', 'name', 'enabled'),
+                cv.has_at_least_one_key('hour', 'minute', 'days', 'date', 'name', 'enabled'),
             ),
             vol.Schema({
                 vol.Required(ATTR_ENTITY_ID): ACPARTNER_SCENE_TARGET,

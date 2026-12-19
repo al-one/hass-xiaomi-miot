@@ -323,6 +323,10 @@ acpartner_alarm_scene:
         number:
           min: 1
           max: 127
+    date:
+      description: One-time date within the next 365 days, in YYYY-MM-DD format. Use instead of days.
+      selector:
+        date:
     name:
       description: Alarm name.
       selector:

@@ -1,8 +1,10 @@
 """Test Xiaomi Home alarm scenes through the Xiaomi Miot service."""
 import asyncio
-from unittest.mock import AsyncMock
+from datetime import datetime
+from unittest.mock import AsyncMock, patch
 
 import pytest
+import voluptuous as vol
 
 from homeassistant.exceptions import HomeAssistantError
 
@@ -97,3 +99,57 @@ async def test_scene_create_refuses_to_report_existing_id_as_new(hass, alarm_rem
     action = alarm_remote.await_args_list[1]
     assert action.kwargs['data']['us_id'] == '0'
     assert action.kwargs['data']['setting']['enable_timer'] == '0'
+
+
+
+async def test_create_one_time_alarm_uses_xiaomi_month_and_day(hass, alarm_remote):
+    saved = {
+        **SCENE,
+        'name': 'Alarm',
+        'setting': {
+            **SCENE['setting'],
+            'enable_timer': '0', 'enable_timer_on': '1',
+            'on_time': '15 8 2 1 *', 'off_time': '15 8 2 1 *',
+            'off_method': 'play_alarm_clock', 'on_param': ['on', '20', 50],
+            'off_param': '', 'on_filter': '', 'off_filter': '', 'timer_type': '0',
+        },
+    }
+    alarm_remote.side_effect = [
+        cloud_result([]),
+        cloud_result({'status': 0, 'us_id': SCENE_ID}),
+        cloud_result([saved]),
+    ]
+    with patch('custom_components.xiaomi_miot.remote.dt.now', return_value=datetime(2026, 12, 30)):
+        result = await call_scene(
+            hass, 'create', hour=8, minute=15, date='2027-01-02', enabled=False,
+        )
+
+    assert result['schedule'] == '15 8 2 1 *'
+    assert alarm_remote.await_args_list[1].kwargs['data']['setting'] == saved['setting']
+
+
+async def test_update_one_time_date_preserves_existing_hour_and_minute(hass, alarm_remote):
+    saved = {**SCENE, 'setting': {**SCENE['setting'], 'on_time': '30 7 2 1 *'}}
+    alarm_remote.side_effect = [
+        cloud_result([SCENE]),
+        cloud_result({'status': 0, 'us_id': SCENE_ID}),
+        cloud_result([saved]),
+    ]
+    with patch('custom_components.xiaomi_miot.remote.dt.now', return_value=datetime(2026, 12, 30)):
+        result = await call_scene(hass, 'update', us_id=SCENE_ID, date='2027-01-02')
+
+    assert result['schedule'] == '30 7 2 1 *'
+
+
+async def test_date_and_weekly_repeat_cannot_be_combined(hass, alarm_remote):
+    with pytest.raises(vol.Invalid):
+        await call_scene(hass, 'create', hour=8, minute=15, date='2027-01-02', days=31)
+    alarm_remote.assert_not_awaited()
+
+
+async def test_date_that_cannot_be_represented_without_year_is_rejected(hass, alarm_remote):
+    alarm_remote.return_value = cloud_result([])
+    with patch('custom_components.xiaomi_miot.remote.dt.now', return_value=datetime(2026, 12, 30)):
+        with pytest.raises(HomeAssistantError, match='next 365 days'):
+            await call_scene(hass, 'create', hour=8, minute=15, date='2028-01-02')
+    assert [call.args[0] for call in alarm_remote.await_args_list] == ['scene/list']
