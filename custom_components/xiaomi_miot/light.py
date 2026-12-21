@@ -70,9 +70,11 @@ class LightEntity(XEntity, BaseEntity, RestoreEntity):
     _attr_names = None
     _brightness_for_on = None
     _brightness_for_off = None
+    _color_mode_map = None
 
     def on_init(self):
         self._attr_names = {}
+        self._color_mode_map = {}
         self._brightness_for_on = self.custom_config_number('brightness_for_on')
         self._brightness_for_off = self.custom_config_number('brightness_for_off')
         mode_property = self.custom_config('mode_property', 'mode')
@@ -133,6 +135,7 @@ class LightEntity(XEntity, BaseEntity, RestoreEntity):
                 self._attr_names[ATTR_EFFECT] = attr
                 self._attr_effect_list = prop.list_descriptions()
                 self._attr_supported_features |= LightEntityFeature.EFFECT
+                self._color_mode_map = self.custom_config_json('color_mode_map') or {}
 
         self._attr_supported_color_modes = modes if modes else {self._attr_color_mode}
 
@@ -167,6 +170,14 @@ class LightEntity(XEntity, BaseEntity, RestoreEntity):
                 self._attr_color_mode = ColorMode.RGB
         if (val := data.get(self._attr_names.get(ATTR_EFFECT))) is not None:
             self._attr_effect = val
+            color_mode = self._color_mode_map.get(val)
+        else:
+            # A write only brings the value now in use, which may equal the stored one
+            has_color = self._attr_names.get(ATTR_RGB_COLOR) in data
+            has_temp = (self._attr_names.get(ATTR_COLOR_TEMP_KELVIN) or self._attr_names.get(ATTR_COLOR_TEMP)) in data
+            color_mode = None if has_color == has_temp else ColorMode.RGB if has_color else ColorMode.COLOR_TEMP
+        if self._color_mode_map and color_mode in self._attr_supported_color_modes:
+            self._attr_color_mode = ColorMode(color_mode)
 
     async def async_turn_on(self, **kwargs):
         dat = {self.attr: True}
