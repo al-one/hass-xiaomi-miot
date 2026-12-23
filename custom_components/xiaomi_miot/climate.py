@@ -52,6 +52,16 @@ DEFAULT_MIN_TEMP = 16.0
 DEFAULT_MAX_TEMP = 31.0
 HAS_NATIVE_TEMPERATURE = hasattr(BaseEntity, 'native_temperature_unit')
 
+# Words in a preset name and the hvac mode that comes closest to it
+PRESET_HVAC_MODES = {
+    'heat': HVACMode.HEAT,
+    'cool': HVACMode.COOL,
+    'dry': HVACMode.DRY,
+    'defog': HVACMode.DRY,
+    'fan': HVACMode.FAN_ONLY,
+    'ventilat': HVACMode.FAN_ONLY,
+}
+
 SERVICE_TO_METHOD = {}
 
 
@@ -273,7 +283,22 @@ class ClimateEntity(XEntity, BaseClimateEntity):
                 else:
                     self._power_hvac_mode = None
 
+        if self._conv_mode and not self._conv_power and HVACMode.OFF in hvac_modes:
+            self._attr_supported_features |= ClimateEntityFeature.TURN_OFF
+
         self._attr_hvac_modes = list(hvac_modes)
+
+    def preset_hvac_mode(self, preset: str):
+        """Find the hvac mode that comes closest to what a running preset does."""
+        for word, mode in PRESET_HVAC_MODES.items():
+            if word in preset.lower() and mode in self._attr_hvac_modes:
+                return mode
+        if self._attr_hvac_mode not in [None, HVACMode.OFF]:
+            return self._attr_hvac_mode
+        for mode in self._hvac_modes:
+            if mode != HVACMode.OFF and mode in self._attr_hvac_modes:
+                return mode
+        return None
 
     def set_state(self, data: dict):
         if self._conv_mode:
@@ -287,6 +312,12 @@ class ClimateEntity(XEntity, BaseClimateEntity):
                         self._attr_hvac_action = mv.get('action')
                         self._attr_preset_mode = None
                         break
+                else:
+                    if not self._conv_power and val in self._attr_preset_modes:
+                        # Only the mode tells whether the device is running
+                        mode = self.preset_hvac_mode(val)
+                        self._attr_hvac_mode = mode
+                        self._attr_hvac_action = self._hvac_modes.get(mode, {}).get('action')
         if self._conv_power:
             val = self._conv_power.value_from_dict(data)
             if val is not None:
@@ -385,7 +416,11 @@ class ClimateEntity(XEntity, BaseClimateEntity):
         if hvac and self._conv_power and self._attr_is_on is False:
             dat[self._conv_power.full_name] = True
 
-        if hvac and hvac != self._attr_hvac_mode and self._conv_mode:
+        is_new_mode = hvac != self._attr_hvac_mode
+        if self._attr_preset_mode and not self._conv_power:
+            is_new_mode = True  # hvac_mode only describes the running preset
+
+        if hvac and is_new_mode and self._conv_mode:
             mode = self._hvac_modes.get(hvac)
             if not mode:
                 self.log.warning('Unsupported hvac mode: %s', hvac)
