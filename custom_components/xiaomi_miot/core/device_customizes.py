@@ -2675,6 +2675,16 @@ DEVICE_CUSTOMIZES = {
             {'interval': 300, 'props': 'filter_l*,mop_l*,dust_bag_l*,brush_l*,detergent_l*'},
             {'interval': 999, 'props': 'clean_record'},
         ],
+        'vacuum_room_source': 'map_data',
+        'vacuum_room_template': (
+            '{% set ns = namespace(items=[]) %}'
+            '{% for r in (room_data.room_attrs if room_data is mapping and room_data.get("room_attrs") is iterable and room_data.get("room_attrs") is not string else []) %}'
+            '{% set ns.items = ns.items + [{"id": r.id | string, "name": r.room_name}] %}'
+            '{% endfor %}'
+            '{{ ns.items }}'
+        ),
+        'vacuum_room_clean_action': 'start_vacuum_room_sweep',
+        'vacuum_room_clean_params': '{{ [(area_ids | map("int") | list | tojson) ~ ""] }}',
     },
     'xiaomi.vacuum.d102gl': {
         'interval_seconds': 120,
@@ -2911,6 +2921,22 @@ DEVICE_CUSTOMIZES = {
             {'interval': 81, 'props': 'clean_values,error,message,station_error'},
             {'interval': 301, 'props': 'consumables,filter_l*,brush_l*,detergent_l*,dust_bag_l*'},
         ],
+        'vacuum_map_type': 'interim_file',
+        'vacuum_map_name': '{{ uid ~ "/" ~ did ~ "/0" }}',
+        'vacuum_map_template': (
+            '{% set fields = map_obj.get("fields", []) if map_obj is mapping else [] %}'
+            '{{ {"rooms": (fields[3] | from_json) if (fields | length > 3 and fields[3]) else []} }}'
+        ),
+        'vacuum_room_source': 'map_data',
+        'vacuum_room_template': (
+            '{% set ns = namespace(items=[]) %}'
+            '{% for r in (room_data.rooms | default([])) %}'
+            '{% set ns.items = ns.items + [{"id": r.room_id | string, "name": r.room_name}] %}'
+            '{% endfor %}'
+            '{{ ns.items }}'
+        ),
+        'vacuum_room_clean_action': 'start_clean',
+        'vacuum_room_clean_params': '{{ [3, (area_ids | map("int") | list | tojson) ~ ""] }}',
     },
     'xwhzp.diffuser.xwxfj': {
         'sensor_properties': 'fragrance_liquid_left_level',

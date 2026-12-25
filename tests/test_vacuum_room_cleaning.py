@@ -246,6 +246,35 @@ async def test_map_data_source_reuses_3101_payload(hass):
     assert params == ['{"rooms": [1, 2]}']
 
 
+async def test_map_data_source_fetches_raw_map_when_map_data_missing_rooms(hass):
+    entity = _make_vacuum(
+        hass,
+        actions=[_FakeAction('start_vacuum_room_sweep', siid=2, iid=16)],
+        settings={
+            'vacuum_room_source': 'map_data',
+            'vacuum_room_template': (
+                '{% set ns = namespace(items=[]) %}'
+                '{% for r in (room_data.room_attrs if room_data is mapping and room_data.get("room_attrs") is iterable and room_data.get("room_attrs") is not string else []) %}'
+                '{% set ns.items = ns.items + [{"id": r.id | string, "name": r.room_name}] %}'
+                '{% endfor %}'
+                '{{ ns.items }}'
+            ),
+            'vacuum_room_clean_action': 'start_vacuum_room_sweep',
+            'vacuum_room_clean_params': '{{ [area_ids | join(",")] }}',
+        },
+    )
+    # Simulate user's custom vacuum_map_template that omits room_attrs.
+    entity._map_data = {'x_to_dock': 10, 'y_to_dock': 20, 'map_id': 1}
+    entity._vacuum_map_request = lambda: (SimpleNamespace(), '80002256/1144797208/0', 'cn', 'uid')
+    entity._map_source = SimpleNamespace(fetch=AsyncMock(return_value={
+        'room_attrs': [{'id': 3, 'room_name': '客厅'}, {'id': 9, 'room_name': '主卧'}],
+    }))
+
+    segments = await entity.async_get_segments()
+    assert segments == [_Segment(id='3', name='客厅'), _Segment(id='9', name='主卧')]
+    entity._map_source.fetch.assert_awaited_once()
+
+
 async def test_clean_segments_errors(hass):
     entity = _make_vacuum(
         hass,

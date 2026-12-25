@@ -423,21 +423,41 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
             return self._extract_room_action_output(result)
         return None
 
+    async def _async_fetch_map_object_for_rooms(self):
+        source = getattr(self, '_map_source', None)
+        if not source or not hasattr(self, '_vacuum_map_request'):
+            return None
+        key = self._vacuum_map_request()
+        if key is None:
+            return None
+        interval = getattr(self, '_map_interval', None)
+        retry_interval = interval.total_seconds() if interval else 10
+        try:
+            return await source.fetch(key[0], key[1], retry_interval)
+        except Exception as exc:
+            _LOGGER.debug('Vacuum room cloud map fetch failed: %s', exc)
+            return None
+
     async def async_get_segments(self):
         """Return rooms exposed by the vacuum for native HA area cleaning."""
         if not self._room_source or Segment is None:
             return []
         raw = await self._async_fetch_room_source()
-        if raw is None:
-            return list(self._room_segments_cache or [])
-        if self._room_template:
+        segments = None
+        if raw is not None:
             data = self._render_room_template(self._room_template, {
                 'room_data': raw,
                 'map_data': self._map_data,
-            })
-        else:
-            data = raw
-        segments = self._normalize_room_segments(data)
+            }) if self._room_template else raw
+            segments = self._normalize_room_segments(data)
+        if not segments and self._room_source == 'map_data':
+            raw_map = await self._async_fetch_map_object_for_rooms()
+            if raw_map is not None:
+                data = self._render_room_template(self._room_template, {
+                    'room_data': raw_map,
+                    'map_data': self._map_data,
+                }) if self._room_template else raw_map
+                segments = self._normalize_room_segments(data)
         if segments is not None:
             self._room_segments_cache = list(segments)
             return segments
