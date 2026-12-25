@@ -2996,6 +2996,8 @@ DEVICE_CUSTOMIZES = {
         'interval_seconds': 20,
         'switch_properties': 'bg_on,init_power_opt,fan_init_power_opt',
         'chunk_coordinators': [],
+        # the last color and color temperature are both kept, only the mode tells which one is active
+        'color_mode_map': {'Color': 'rgb', 'Day': 'color_temp'},
     },
     'yeelink.mirror.bm1': {
         'switch_properties': 'heat_control',
