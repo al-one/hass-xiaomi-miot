@@ -625,18 +625,19 @@ class Device(CustomConfigHelper):
             lst.append(
                 DataCoordinator(self, self.update_miio_commands, update_interval=timedelta(seconds=interval)),
             )
-        if self.vacuum_map_property and not self.custom_config_bool('disable_map_camera'):
+        if self.vacuum_map_property and not (
+            self.custom_config_bool('disable_map_image')
+            or self.custom_config_bool('disable_map_camera')
+        ):
             # Own, much slower coordinator: this downloads+decrypts a cloud
             # file (not a local miIO property poll), so it's independent of
             # the interval/chunk_coordinators tuning above. 30s matches how
             # fluidly a live cleaning session's robot position/trail update
             # without pushing so hard it risks Xiaomi cloud rate-limiting.
             # This is the single source of truth for the decoded map
-            # (Device.data['vacuum_map']) - camera.py's RobotMapCamera reads
-            # it via self.vacuum_map_coordinator instead of downloading its
-            # own copy, so gating on the same `disable_map_camera` flag the
-            # camera used to check on its own actually stops all cloud
-            # polling for opted-out users, not just the camera's rendering.
+            # (Device.data['vacuum_map']) - image.py's RobotMapImageEntity
+            # reads it via self.vacuum_map_coordinator instead of downloading
+            # its own copy.
             self.vacuum_map_coordinator = DataCoordinator(self, self.update_vacuum_map, update_interval=timedelta(seconds=30))
             lst.append(self.vacuum_map_coordinator)
         self.coordinators.extend(lst)
@@ -1768,27 +1769,31 @@ class Device(CustomConfigHelper):
         from .vacuum_map_codec import decrypt_map_payload, MAP_FILE_URL_API
 
         prop = self.vacuum_map_property
-        if not prop or not self.local or not self.cloud or not self.did:
+        if not prop or not self.cloud or not self.did:
             return self.data.get('vacuum_map')
         try:
-            results = await self.local.async_get_properties_for_mapping(
-                did=self.did,
-                mapping={'map_obj_name': {'siid': prop.siid, 'piid': prop.iid}},
-            )
+            raw_obj = None
+            if self.local:
+                results = await self.local.async_get_properties_for_mapping(
+                    did=self.did,
+                    mapping={'map_obj_name': {'siid': prop.siid, 'piid': prop.iid}},
+                )
+                for item in results or []:
+                    if item.get('code') == 0 and item.get('value'):
+                        raw_obj = item['value']
+                        break
+            if raw_obj is None:
+                raw_obj = self.props.get(prop.full_name)
             obj_name = None
-            for item in results or []:
-                if item.get('code') == 0 and item.get('value'):
-                    val = item['value']
-                    if isinstance(val, dict):
-                        obj_name = val.get('obj_name')
-                    elif isinstance(val, str):
-                        val = val.strip()
-                        if val.startswith('{'):
-                            parsed = json.loads(val)
-                            obj_name = parsed.get('obj_name') if isinstance(parsed, dict) else None
-                        else:
-                            obj_name = val
-                    break
+            if isinstance(raw_obj, dict):
+                obj_name = raw_obj.get('obj_name')
+            elif isinstance(raw_obj, str):
+                val = raw_obj.strip()
+                if val.startswith('{'):
+                    parsed = json.loads(val)
+                    obj_name = parsed.get('obj_name') if isinstance(parsed, dict) else None
+                else:
+                    obj_name = val
             if not obj_name:
                 return self.data.get('vacuum_map')
 
