@@ -9,7 +9,7 @@ import tzlocal
 import logging
 import fnmatch
 import voluptuous as vol
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta, timezone
 from typing import Type, Tuple, Optional, Callable, Set
 from functools import wraps
 from homeassistant.core import HomeAssistant, split_entity_id  # noqa
@@ -51,6 +51,30 @@ def parse_power_cost_records(records: list) -> list:
             seen.add(identity)
         parsed.append({**record, 'value': value})
     return parsed
+
+
+def normalize_power_cost_days(records: list, now: datetime, offset: float | None) -> None:
+    """Map cloud day labels to local midnight on the decoded, deduplicated copies."""
+    if offset is None or not -24 < offset < 24:
+        return
+    zone = timezone(timedelta(hours=offset))
+    today = now.date()
+    first = today.replace(day=1)
+    for record in records:
+        try:
+            stamp = record.get('time')
+            label = datetime.fromtimestamp(int(stamp) if isinstance(stamp, str) else stamp, zone)
+            if label.time() == time.min:
+                record['time'] = int(label.replace(tzinfo=now.tzinfo).timestamp())
+                continue
+            local = label.astimezone(now.tzinfo)
+            if local.time() == time.min:
+                continue
+            # An unknown day can invalidate this month's sum, not unrelated labels.
+            if first <= label.date() <= today or first <= local.date() <= today:
+                record['time'] = None
+        except (TypeError, ValueError, OverflowError, OSError):
+            record['time'] = None
 
 
 def power_cost_record_dates(records: list, now: datetime) -> tuple[set, set]:

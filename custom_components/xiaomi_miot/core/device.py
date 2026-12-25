@@ -46,6 +46,7 @@ from .utils import (
     normalize_power_cost_value,
     power_cost_decreased,
     parse_power_cost_records,
+    normalize_power_cost_days,
     power_cost_record_dates,
     power_cost_period,
     update_attrs_with_suffix,
@@ -1515,7 +1516,7 @@ class Device(CustomConfigHelper):
             commands = self.cloud_statistics_commands
 
         now = int(dt.now().timestamp())
-        attrs = {}
+        responses = []
         for c in commands:
             if not c.get('key'):
                 continue
@@ -1527,13 +1528,19 @@ class Device(CustomConfigHelper):
                 'time_end': now + 60,
                 'limit': int(c.get('limit') or 1),
             }
-            power_cost = c.get('template') == 'micloud_statistics_power_cost'
-            missing = {'power_cost_today': None, 'power_cost_month': None}
             try:
                 rdt = await self.cloud.async_request_api('v2/user/statistics', pms)
             except (MiCloudException, TimeoutError):
                 self.log.debug('Cloud statistics request unavailable: %s', c['key'])
                 rdt = None
+            responses.append((c, rdt))
+
+        # Use one local date for all keys even if the requests straddle midnight.
+        sampled_at = dt.now()
+        attrs = {}
+        for c, rdt in responses:
+            power_cost = c.get('template') == 'micloud_statistics_power_cost'
+            missing = {'power_cost_today': None, 'power_cost_month': None}
             if power_cost and (
                 not isinstance(rdt, dict)
                 or rdt.get('code', 0) != 0
@@ -1544,11 +1551,15 @@ class Device(CustomConfigHelper):
                 rls = missing
             elif tpl := c.get('template'):
                 if power_cost:
-                    rdt = {**rdt, 'result': parse_power_cost_records(rdt['result'])}
+                    records = parse_power_cost_records(rdt['result'])
+                    if c.get('type', 'stat_day_v3') == 'stat_day_v3':
+                        offset = self.custom_config_number('stat_power_cost_day_offset')
+                        normalize_power_cost_days(records, sampled_at, offset)
+                    rdt = {**rdt, 'result': records, 'power_cost_now': sampled_at}
                 try:
                     rls = template(tpl, self.hass).async_render(rdt or {})
                     if power_cost and isinstance(rls, dict):
-                        rls = self._validate_power_cost_coverage(c, rdt['result'], rls, dt.now())
+                        rls = self._validate_power_cost_coverage(c, records, rls, sampled_at)
                 except TemplateError:
                     self.log.warning('Ignore invalid statistics template data: %s', c['key'])
                     if not power_cost:
@@ -1565,11 +1576,11 @@ class Device(CustomConfigHelper):
             elif isinstance(rls, dict):
                 # Reserve suffixes even when an earlier energy command failed.
                 update_attrs_with_suffix(attrs, rls)
-        attrs = self._filter_power_cost_statistics(attrs, dt.now())
+        attrs = self._filter_power_cost_statistics(attrs, sampled_at)
         if attrs:
             self.available = True
             self.props.update(attrs)
-            self.data['updated'] = dt.now()
+            self.data['updated'] = sampled_at
             self.dispatch(self.decode_attrs(attrs))
         return attrs
 
