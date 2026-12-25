@@ -2675,16 +2675,62 @@ DEVICE_CUSTOMIZES = {
             {'interval': 300, 'props': 'filter_l*,mop_l*,dust_bag_l*,brush_l*,detergent_l*'},
             {'interval': 999, 'props': 'clean_record'},
         ],
-        'vacuum_room_source': 'map_data',
-        'vacuum_room_template': (
-            '{% set ns = namespace(items=[]) %}'
-            '{% for r in (room_data.room_attrs if room_data is mapping and room_data.get("room_attrs") is iterable and room_data.get("room_attrs") is not string else []) %}'
-            '{% set ns.items = ns.items + [{"id": r.id | string, "name": r.room_name}] %}'
-            '{% endfor %}'
-            '{{ ns.items }}'
+        'vacuum_map_type': 'interim_file',
+        'vacuum_map_name': (
+            '{% set raw = attrs.get("vacuum_map.map_obj_name") %}'
+            '{% if raw is string and raw.strip().startswith("{") %}'
+            '{{ (raw | from_json).get("obj_name", "") }}'
+            '{% elif raw is mapping %}'
+            '{{ raw.get("obj_name", "") }}'
+            '{% elif raw is string %}'
+            '{{ raw }}'
+            '{% else %}'
+            '{{ "" }}'
+            '{% endif %}'
         ),
-        'vacuum_room_clean_action': 'start_vacuum_room_sweep',
-        'vacuum_room_clean_params': '{{ [(area_ids | map("int") | list | tojson) ~ ""] }}',
+        'vacuum_map_template': (
+            '{% set p = map_obj.get("position") if map_obj is mapping else none %}'
+            '{% set dock_x = map_obj.get("pile_x") if map_obj is mapping else none %}'
+            '{% set dock_y = map_obj.get("pile_y") if map_obj is mapping else none %}'
+            '{% set has_rooms = map_obj is mapping and map_obj.get("room_attrs") is sequence and map_obj.get("room_attrs") is not string and map_obj.get("room_attrs") is not mapping %}'
+            '{% set ns = namespace(rooms=[]) %}'
+            '{% if has_rooms %}'
+            '{% for r in map_obj.room_attrs %}'
+            '{% if r is mapping %}'
+            '{% set ns.rooms = ns.rooms + [{"id": r.get("id"), "name": r.get("room_name")}] %}'
+            '{% endif %}'
+            '{% endfor %}'
+            '{% endif %}'
+            '{% set valid_rooms = has_rooms and (ns.rooms | length > 0 or map_obj.room_attrs | length == 0) %}'
+            '{% set has_pos = map_obj is mapping and p is mapping and p.get("x") is number and p.get("x") is not boolean and p.get("y") is number and p.get("y") is not boolean and dock_x is number and dock_x is not boolean and dock_y is number and dock_y is not boolean %}'
+            '{% if has_pos and valid_rooms %}'
+            '{{ {"map_id": map_obj.get("map_id"), "rooms": ns.rooms, "x_to_dock": p.x - dock_x, "y_to_dock": p.y - dock_y} }}'
+            '{% elif has_pos %}'
+            '{{ {"map_id": map_obj.get("map_id"), "x_to_dock": p.x - dock_x, "y_to_dock": p.y - dock_y} }}'
+            '{% elif valid_rooms %}'
+            '{{ {"map_id": map_obj.get("map_id"), "rooms": ns.rooms} }}'
+            '{% elif map_obj is mapping %}'
+            '{{ {"map_id": map_obj.get("map_id")} }}'
+            '{% else %}'
+            '{{ none }}'
+            '{% endif %}'
+        ),
+        'vacuum_rooms_template': (
+            '{% if room_data is mapping and room_data.get("rooms") is sequence and room_data.get("rooms") is not string and room_data.get("rooms") is not mapping %}'
+            '{{ room_data.rooms }}'
+            '{% elif room_data is mapping and room_data.get("room_attrs") is sequence and room_data.get("room_attrs") is not string and room_data.get("room_attrs") is not mapping %}'
+            '{% set ns = namespace(items=[]) %}'
+            '{% for r in room_data.room_attrs %}'
+            '{% if r is mapping %}'
+            '{% set ns.items = ns.items + [{"id": r.get("id"), "name": r.get("room_name")}] %}'
+            '{% endif %}'
+            '{% endfor %}'
+            '{{ ns.items if (ns.items | length > 0 or room_data.room_attrs | length == 0) else none }}'
+            '{% else %}'
+            '{{ none }}'
+            '{% endif %}'
+        ),
+        'vacuum_room_clean_action': ['start_vacuum_room_sweep', '{{ area_ids | map("int") | list | tojson }}'],
     },
     'xiaomi.vacuum.d102gl': {
         'interval_seconds': 120,
@@ -2923,20 +2969,26 @@ DEVICE_CUSTOMIZES = {
         ],
         'vacuum_map_type': 'interim_file',
         'vacuum_map_name': '{{ uid ~ "/" ~ did ~ "/0" }}',
-        'vacuum_map_template': (
-            '{% set fields = map_obj.get("fields", []) if map_obj is mapping else [] %}'
-            '{{ {"rooms": (fields[3] | from_json) if (fields | length > 3 and fields[3]) else []} }}'
-        ),
-        'vacuum_room_source': 'map_data',
-        'vacuum_room_template': (
+        'vacuum_rooms_template': (
+            '{% set fields = room_data.get("fields") if room_data is mapping else none %}'
+            '{% if fields is sequence and fields is not string and fields is not mapping and fields | length > 3 and fields[3] is string and fields[3].strip() %}'
+            '{% set rooms = fields[3] | from_json %}'
+            '{% if rooms is sequence and rooms is not string and rooms is not mapping %}'
             '{% set ns = namespace(items=[]) %}'
-            '{% for r in (room_data.rooms | default([])) %}'
-            '{% set ns.items = ns.items + [{"id": r.room_id | string, "name": r.room_name}] %}'
+            '{% for r in rooms %}'
+            '{% if r is mapping %}'
+            '{% set ns.items = ns.items + [{"id": r.get("room_id"), "name": r.get("room_name")}] %}'
+            '{% endif %}'
             '{% endfor %}'
-            '{{ ns.items }}'
+            '{{ ns.items if (ns.items | length > 0 or rooms | length == 0) else none }}'
+            '{% else %}'
+            '{{ none }}'
+            '{% endif %}'
+            '{% else %}'
+            '{{ none }}'
+            '{% endif %}'
         ),
-        'vacuum_room_clean_action': 'start_clean',
-        'vacuum_room_clean_params': '{{ [3, (area_ids | map("int") | list | tojson) ~ ""] }}',
+        'vacuum_room_clean_action': ['start_clean', 3, '{{ area_ids | map("int") | list | tojson }}'],
     },
     'xwhzp.diffuser.xwxfj': {
         'sensor_properties': 'fragrance_liquid_left_level',
