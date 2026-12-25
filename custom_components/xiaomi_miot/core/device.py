@@ -1778,7 +1778,16 @@ class Device(CustomConfigHelper):
             obj_name = None
             for item in results or []:
                 if item.get('code') == 0 and item.get('value'):
-                    obj_name = (json.loads(item['value']) or {}).get('obj_name')
+                    val = item['value']
+                    if isinstance(val, dict):
+                        obj_name = val.get('obj_name')
+                    elif isinstance(val, str):
+                        val = val.strip()
+                        if val.startswith('{'):
+                            parsed = json.loads(val)
+                            obj_name = parsed.get('obj_name') if isinstance(parsed, dict) else None
+                        else:
+                            obj_name = val
                     break
             if not obj_name:
                 return self.data.get('vacuum_map')

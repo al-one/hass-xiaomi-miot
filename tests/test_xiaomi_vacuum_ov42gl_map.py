@@ -44,3 +44,14 @@ def test_decrypt_map_payload_rejects_unsupported_envelope_version():
         assert False, "expected ValueError for an unsupported envelope version"
     except ValueError:
         pass
+
+
+def test_decrypt_map_payload_decodes_unencrypted_base64_zlib():
+    map_data = {
+        "map_id": 1786869614,
+        "width": 4, "height": 4, "resolution": 50,
+        "room_attrs": [{"id": 3, "room_name": "客厅"}],
+    }
+    raw = base64.b64encode(zlib.compress(json.dumps(map_data).encode()))
+    decoded = vacuum_map_codec.decrypt_map_payload(raw, "xiaomi.vacuum.c107", "1144797208")
+    assert decoded == map_data
