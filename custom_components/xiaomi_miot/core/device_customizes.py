@@ -2784,17 +2784,14 @@ DEVICE_CUSTOMIZES = {
         # were derived from the full exported spec, not guessed.
         'interval_seconds': 120,
         'exclude_miot_services': 'vacuum_map,custom,voice_management,ai_small_pictures,self_check',
-        # `room_information`/`restricted_sweep_areas`/`restricted_walls`/`order_clean`/
-        # `enable_time_period` stay excluded on purpose: room, zone, schedule and DND
-        # data are all read directly (and their editing entities built dynamically) by
-        # MiotOv42glVacuumEntity in vacuum.py instead of the generic property-to-entity
-        # pipeline - see the README's room/zone/schedule section.
         'exclude_miot_properties': 'vacuum_frameware_version,common_params,button_type,current_cleaning_config,'
                                    'user_define_sweep_cfg,user_define_sweep_id,vacuum_route,action_result,'
                                    'plugin_info_remind,notice,sweep_ai_object,sweep_furniture,carpet_object,'
                                    'water_check_list,furniture_for_automation,sill,zone_ids,restricted_sweep_areas,'
                                    'restricted_walls,vacuum_room_ids,room_information,order_clean,'
                                    'enable_time_period,map_complete_dialog,fault_ids',
+        'vacuum_room_property': 'room_information',
+        'vacuum_room_clean_action': 'start_vacuum_room_sweep',
         # `fault` is deliberately NOT listed here even though it's a plain readable property -
         # MiotFaultLabelConv (append_converters below) already registers a `sensor.fault`
         # converter with the same attr/domain, and the generic entity-creation pass below skips
@@ -2809,13 +2806,6 @@ DEVICE_CUSTOMIZES = {
                                     'auto_water_change_installed',
         'switch_properties': 'no_disturb,alarm,physical_control_locked',
         'number_properties': 'frequency_mop_wash_by_time',
-        # DND (`enable_time_period`)/schedule (`order_clean`) are deliberately NOT
-        # wired here as converters - vacuum.py's MiotOv42glVacuumEntity builds their
-        # time/switch/select sub-entities directly (see its DND/schedule sections),
-        # with correct read-modify-write via in-memory state. A converter-based
-        # duplicate of the same entities used to exist here; it was removed both for
-        # the duplication and because its read-modify-write cache never actually
-        # round-tripped through `device.props`, clobbering sibling fields on write.
         'append_converters': [
             {
                 'services': ['vacuum'],
@@ -2953,6 +2943,8 @@ DEVICE_CUSTOMIZES = {
         'button_actions': 'stop_working,flush_work,start_foam,clean_work',
     },
     'xtl.vacuum.xm2216': {  # poorly spec
+        'vacuum_stop_action': 'stop_clean',
+        'vacuum_room_clean_prepare': {'action': 'stop_clean', 'delay': 2, 'ignore_error': True},
         'button_actions': 'stop_clean,seek_robot',
         'select_actions': 'pause_continue_work,set_clean_mode,set_fan_mode,set_water_mode,set_dust_collection,manual_control',
         'sensor_properties': 'status,robot_status,clean_time,clean_area,error,message',
@@ -2969,6 +2961,8 @@ DEVICE_CUSTOMIZES = {
         ],
         'vacuum_map_type': 'interim_file',
         'vacuum_map_name': '{{ uid ~ "/" ~ did ~ "/0" }}',
+        'vacuum_room_map_action': 'get_map_data',
+        'vacuum_room_map_id_key': 'mapId',
         'vacuum_rooms_template': (
             '{% set fields = room_data.get("fields") if room_data is mapping else none %}'
             '{% if fields is sequence and fields is not string and fields is not mapping and fields | length > 3 and fields[3] is string and fields[3].strip() %}'
@@ -2977,7 +2971,7 @@ DEVICE_CUSTOMIZES = {
             '{% set ns = namespace(items=[]) %}'
             '{% for r in rooms %}'
             '{% if r is mapping %}'
-            '{% set ns.items = ns.items + [{"id": r.get("room_id"), "name": r.get("room_name")}] %}'
+            '{% set ns.items = ns.items + [{"id": r.get("room_id"), "name": r.get("name") or r.get("room_name")}] %}'
             '{% endif %}'
             '{% endfor %}'
             '{{ ns.items if (ns.items | length > 0 or rooms | length == 0) else none }}'

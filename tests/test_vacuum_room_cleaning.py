@@ -15,7 +15,6 @@ from custom_components.xiaomi_miot import vacuum
 from custom_components.xiaomi_miot.core.device_customizes import DEVICE_CUSTOMIZES
 from custom_components.xiaomi_miot.core.miot_spec import MiotResult
 from custom_components.xiaomi_miot.vacuum import (
-    MiotOv42glVacuumEntity,
     MiotRoborockVacuumEntity,
     MiotVacuumEntity,
 )
@@ -95,12 +94,48 @@ def _patch_segment_api(monkeypatch):
     monkeypatch.setattr(vacuum, '_CLEAN_AREA_FEATURE', VacuumEntityFeature(1 << 20))
 
 
-async def test_b_class_default_room_information_and_clean(hass):
+@pytest.mark.parametrize('room_property', [False, True])
+async def test_miot_room_cleaning_requires_explicit_configuration(hass, room_property):
+    entity = _make_vacuum(
+        hass,
+        props=[_FakeProp('room_information')] if room_property else [],
+        actions=[_FakeAction('get_map_room_list'), _FakeAction('start_room_sweep')],
+    )
+    assert not (entity.supported_features & vacuum._CLEAN_AREA_FEATURE)
+    assert await entity.async_get_segments() == []
+    with pytest.raises(HomeAssistantError, match='not configured'):
+        await entity.async_clean_segments(['3'])
+    entity.async_call_action.assert_not_awaited()
+
+
+@pytest.mark.parametrize(('key', 'config'), [
+    ('vacuum_room_property', {'vacuum_room_property': 'missing_rooms',
+                             'vacuum_room_clean_action': 'start_room_sweep'}),
+    ('vacuum_room_action', {'vacuum_room_action': 'missing_room_list',
+                           'vacuum_room_clean_action': 'start_room_sweep'}),
+    ('vacuum_room_clean_action', {'vacuum_room_property': 'room_information',
+                                 'vacuum_room_clean_action': 'missing_room_sweep'}),
+])
+def test_invalid_miot_room_configuration_does_not_advertise_clean_area(hass, caplog, key, config):
+    entity = _make_vacuum(
+        hass,
+        props=[_FakeProp('room_information')],
+        actions=[_FakeAction('start_room_sweep')],
+        settings=config,
+    )
+    assert not (entity.supported_features & vacuum._CLEAN_AREA_FEATURE)
+    assert key in caplog.text
+    assert config[key] in caplog.text
+
+
+async def test_configured_room_information_and_clean(hass):
     raw_rooms = json.dumps({'rooms': [{'id': 1, 'name': '客厅'}, {'id': 2, 'name': ''}, {'id': 1, 'name': '重复'}]})
     entity = _make_vacuum(
         hass,
         props=[_FakeProp('room_information', iid=16)],
         actions=[_FakeAction('start_vacuum_room_sweep', iid=16)],
+        settings={'vacuum_room_property': 'room_information',
+                  'vacuum_room_clean_action': 'start_vacuum_room_sweep'},
         device_props={'vacuum.room_information': raw_rooms},
     )
     assert entity._room_source == 'property'
@@ -124,6 +159,7 @@ async def test_b_class_keeps_cached_segments_when_read_fails(hass):
         hass,
         props=[_FakeProp('room_information', iid=16)],
         actions=[_FakeAction('start_vacuum_room_sweep', iid=16)],
+        settings={'vacuum_room_property': 'room_information'},
         device_props={'vacuum.room_information': raw_rooms},
     )
     assert await entity.async_get_segments() == [_Segment(id='3', name='卧室')]
@@ -131,11 +167,74 @@ async def test_b_class_keeps_cached_segments_when_read_fails(hass):
     assert await entity.async_get_segments() == [_Segment(id='3', name='卧室')]
 
 
+@pytest.mark.parametrize('source', ['property', 'action'])
+async def test_miot_room_cache_does_not_follow_map_switch(hass, source):
+    map_id = _FakeProp('cur_map_id', siid=10, iid=2, srv='map')
+    map_service = _FakeService(props=[map_id])
+    get_rooms = _FakeAction('get_map_room_list', siid=10, iid=13)
+    get_rooms.ins = [map_id.iid]
+    get_rooms.service = map_service
+    entity = _make_vacuum(
+        hass,
+        props=[_FakeProp('room_information')] if source == 'property' else [],
+        actions=[get_rooms, _FakeAction('start_room_sweep')],
+        extra_services=[map_service],
+        settings={
+            'vacuum_room_property' if source == 'property' else 'vacuum_room_action':
+                'room_information' if source == 'property' else 'get_map_room_list',
+            'vacuum_room_clean_action': 'start_room_sweep',
+        },
+    )
+    current_map = 1
+    rooms = '[{"id": 3, "name": "First floor"}]'
+
+    async def read_properties(mapping, update_entity):
+        values = {'map.cur_map_id': current_map, 'vacuum.room_information': rooms}
+        return {name: values[name] for name in mapping}
+
+    async def list_rooms(action, params):
+        assert params == [current_map]
+        return MiotResult({'code': 0, 'out': [rooms] if rooms is not None else []})
+
+    clean = AsyncMock(return_value=MiotResult({'code': 0}))
+
+    async def call_action(action, params):
+        if action is get_rooms:
+            return await list_rooms(action, params)
+        return await clean(action, params)
+
+    entity.device.async_get_properties = AsyncMock(side_effect=read_properties)
+    entity.async_call_action = AsyncMock(side_effect=call_action)
+    first = (await entity.async_get_segments())[0]
+    assert first.name == 'First floor'
+    await entity.async_clean_segments([first.id])
+    assert clean.await_args.args[1] == ['3']
+    clean.reset_mock()
+    rooms = None
+    assert await entity.async_get_segments() == [first]
+    current_map = None
+    assert await entity.async_get_segments() == []
+    current_map = 2
+    assert await entity.async_get_segments() == []
+    rooms = '[{"id": 3, "name": "Second floor"}]'
+    second = (await entity.async_get_segments())[0]
+    assert second.name == 'Second floor'
+    assert second.id != first.id
+    for stale in (first.id, '3'):
+        with pytest.raises(HomeAssistantError, match='current map'):
+            await entity.async_clean_segments([stale])
+    current_map = None
+    with pytest.raises(HomeAssistantError, match='current map'):
+        await entity.async_clean_segments([second.id])
+    clean.assert_not_awaited()
+
+
 async def test_valid_empty_room_list_clears_cached_segments(hass):
     entity = _make_vacuum(
         hass,
         props=[_FakeProp('room_information')],
         actions=[_FakeAction('start_vacuum_room_sweep')],
+        settings={'vacuum_room_property': 'room_information'},
     )
     key = 'vacuum.room_information'
     entity.device.async_get_properties.side_effect = [
@@ -153,7 +252,7 @@ async def test_valid_empty_room_list_clears_cached_segments(hass):
     assert await entity.async_get_segments() == []
 
 
-async def test_property_rooms_are_fetched_on_demand_in_cloud_mode(make_device, load_miot_spec):
+async def test_ov42gl_explicit_configuration_reads_and_cleans_rooms_in_cloud_mode(make_device, load_miot_spec):
     spec = load_miot_spec('xiaomi.vacuum.ov42gl.json')
     device = make_device(spec, model='xiaomi.vacuum.ov42gl')
     config = {'username': 'test-user', 'conn_mode': 'cloud'}
@@ -173,21 +272,34 @@ async def test_property_rooms_are_fetched_on_demand_in_cloud_mode(make_device, l
     entity._miot_service = service
     entity._supported_features = VacuumEntityFeature(0)
     entity.custom_config = device.custom_config
+    entity.async_call_action = AsyncMock(return_value=MiotResult({'code': 0}))
     entity._setup_vacuum_rooms()
 
+    assert entity.supported_features & vacuum._CLEAN_AREA_FEATURE
     assert await entity.async_get_segments() == [_Segment(id='7', name='Kitchen')]
+    await entity.async_clean_segments(['7'])
+    entity.async_call_action.assert_awaited_once_with(service.get_action('start_vacuum_room_sweep'), ['7'])
 
 
 async def test_a_class_default_fallback_to_set_room_clean(hass):
+    map_id = _FakeProp('cur_map_id', siid=10, iid=2, srv='map')
+    map_service = _FakeService(props=[map_id])
+    get_rooms = _FakeAction('get_map_room_list', siid=10, iid=13)
+    get_rooms.ins = [map_id.iid]
+    get_rooms.service = map_service
     entity = _make_vacuum(
         hass,
         actions=[
-            _FakeAction('get_map_room_list', siid=10, iid=13),
+            get_rooms,
             _FakeAction('set_room_clean', siid=2, iid=3),
         ],
+        extra_services=[map_service],
+        settings={'vacuum_room_action': 'get_map_room_list',
+                  'vacuum_room_clean_action': 'set_room_clean'},
     )
+    entity.device.async_get_properties.return_value = {'map.cur_map_id': 42}
     entity.async_call_action = AsyncMock(side_effect=[
-        MiotResult({'code': 0, 'out': [json.dumps({'room_list': [{'id': 11, 'name': 'Kitchen'}]})]}),
+        MiotResult({'code': 0, 'out': [{'piid': 17, 'value': '[{"id":11,"name":"Kitchen"}]'}]}),
         SimpleNamespace(is_success=True, error=None, spec_error=None),
     ])
     assert entity._room_source == 'action'
@@ -195,9 +307,10 @@ async def test_a_class_default_fallback_to_set_room_clean(hass):
     assert entity._room_clean_action == 'set_room_clean'
 
     segments = await entity.async_get_segments()
-    assert segments == [_Segment(id='11', name='Kitchen')]
+    assert [segment.name for segment in segments] == ['Kitchen']
+    entity.async_call_action.assert_awaited_once_with(get_rooms, [42])
 
-    await entity.async_clean_segments(['11'])
+    await entity.async_clean_segments([segments[0].id])
     _, call_params = entity.async_call_action.call_args.args
     assert call_params == ['11']
 
@@ -236,6 +349,43 @@ async def test_custom_room_action_list_and_clean_params_template(hass):
     _, single_params = entity.async_call_action.call_args.args
     assert single_params == ['4', 0, 1]
     assert isinstance(single_params[0], str)
+
+
+@pytest.mark.parametrize(('prepare', 'code', 'error'), [
+    ({'property': 'sweep_type', 'value': 7}, 0, None),
+    ({'property': 'sweep_type', 'value': 7}, -1, 'Failed to prepare room sweep'),
+    ({'property': 'sweep_type'}, 0, 'Invalid vacuum_room_clean_prepare'),
+    ({'property': 'unknown', 'value': 7}, 0, 'Room cleaning preparation property not found'),
+])
+async def test_room_clean_prepares_device_only_with_valid_config(hass, prepare, code, error):
+    action = _FakeAction('set_room_clean', siid=7, iid=3)
+    entity = _make_vacuum(
+        hass,
+        props=[_FakeProp('sweep_type', iid=8)],
+        actions=[action],
+        settings={
+            'vacuum_room_clean_prepare': prepare,
+            'vacuum_room_clean_action': ['set_room_clean', '{{ area_ids | join(",") }}', 0, 1],
+        },
+    )
+    entity.device.async_set_miot_property = AsyncMock(return_value=MiotResult({'code': code}))
+
+    async def start(act, params):
+        entity.device.async_set_miot_property.assert_awaited_once_with(2, 8, 7)
+        assert act is action
+        assert params == ['10', 0, 1]
+        return MiotResult({'code': 0})
+
+    entity.async_call_action = AsyncMock(side_effect=start)
+    if error is None:
+        await entity.async_clean_segments(['10'])
+        entity.async_call_action.assert_awaited_once()
+    else:
+        with pytest.raises(HomeAssistantError, match=error):
+            await entity.async_clean_segments(['10'])
+        entity.async_call_action.assert_not_awaited()
+        if code == 0:
+            entity.device.async_set_miot_property.assert_not_awaited()
 
 
 async def test_param_rendering_follows_spec_format_over_template_keywords(hass):
@@ -286,6 +436,7 @@ async def test_map_data_source_reuses_3101_payload(hass):
 
     entity._map_data = {'rooms': [{'id': 1, 'name': 'Hall'}, {'id': True, 'name': 'Bad'}]}
     entity._map_data_key = entity._vacuum_map_request()
+    entity._map_source.fetch = AsyncMock(return_value=None)
     assert await entity.async_get_segments() == [_Segment(id='1', name='Hall')]
 
     await entity.async_clean_segments(['1', '2'])
@@ -343,6 +494,7 @@ async def test_c107_device_customize_templates_end_to_end(hass):
     }
     entity._map_data = entity._map_output.async_render({'map_obj': map_obj})
     entity._map_data_key = key
+    entity._map_source.fetch = AsyncMock(return_value=None)
     assert entity._map_data == {
         'map_id': 1786869614,
         'rooms': [
@@ -376,6 +528,31 @@ async def test_c107_device_customize_templates_end_to_end(hass):
     assert params == ['[3, 9]']
 
 
+async def test_same_map_name_refreshes_rooms_without_reviving_stale_snapshot(hass):
+    entity = _make_vacuum(
+        hass,
+        actions=[_FakeAction('start_vacuum_room_sweep', siid=2, iid=16)],
+        settings=DEVICE_CUSTOMIZES['xiaomi.vacuum.c107'],
+        device_props={'vacuum_map.map_obj_name': 'map-a'},
+    )
+    entity.device.local_only = False
+    entity.device.cloud.default_server = 'cn'
+    assert entity._setup_vacuum_map()
+    entity._map_data = {'rooms': [{'id': 3, 'name': 'Old name'}]}
+    entity._map_data_key = entity._vacuum_map_request()
+    entity._map_source.fetch = AsyncMock(side_effect=[
+        {'room_attrs': [{'id': 3, 'room_name': 'New name'}]},
+        None,
+        {'room_attrs': []},
+        None,
+    ])
+
+    assert await entity.async_get_segments() == [_Segment(id='3', name='New name')]
+    assert await entity.async_get_segments() == [_Segment(id='3', name='New name')]
+    assert await entity.async_get_segments() == []
+    assert await entity.async_get_segments() == []
+
+
 async def test_map_room_switch_ignores_stale_map_data_and_in_flight_result(hass):
     entity = _make_vacuum(
         hass,
@@ -389,6 +566,7 @@ async def test_map_room_switch_ignores_stale_map_data_and_in_flight_result(hass)
     floor1_key = entity._vacuum_map_request()
     entity._map_data = {'rooms': [{'id': '1', 'name': 'Floor1'}]}
     entity._map_data_key = floor1_key
+    entity._map_source.fetch = AsyncMock(return_value=None)
     assert await entity.async_get_segments() == [_Segment(id='1', name='Floor1')]
 
     # Switch to floor 2 while _map_data still holds floor 1 and download is in flight.
@@ -504,35 +682,136 @@ async def test_map_room_shares_in_flight_task_and_respects_backoff(hass):
     entity._map_source.fetch.assert_not_awaited()
 
 
-async def test_xtl_missing_fields_preserves_cache_and_empty_clears(hass):
-    entity = _make_vacuum(
-        hass,
-        actions=[_FakeAction('start_clean', siid=2, iid=5)],
-        settings=DEVICE_CUSTOMIZES['xtl.vacuum.xm2216'],
-    )
-    entity.device.local_only = False
-    entity.device.cloud.default_server = 'cn'
+async def test_xtl_missing_fields_preserves_cache_and_empty_clears(xtl_vacuum):
+    device, service = xtl_vacuum
+    device.cloud = SimpleNamespace(user_id='test-uid', default_server='cn')
+    device.async_call_action = AsyncMock(return_value=MiotResult({'code': 0, 'out': ['test-uid/test-device/0']}))
+    entity = MiotVacuumEntity({'device': device}, service)
     assert entity._setup_vacuum_map() is True
 
     entity._map_source.fetch = AsyncMock(return_value={
+        'mapId': 1,
         'fields': [0, 0, 0, '[{"room_id": 5, "room_name": "Kitchen"}, {"room_id": null, "room_name": "Null"}, {"room_id": true, "room_name": "Bool"}]'],
     })
-    assert await entity.async_get_segments() == [_Segment(id='5', name='Kitchen')]
+    assert await entity.async_get_segments() == [_Segment(id='map:1:5', name='Kitchen')]
 
     entity._map_source.fetch = AsyncMock(return_value={'fields': [0, 0]})
-    assert await entity.async_get_segments() == [_Segment(id='5', name='Kitchen')]
+    assert await entity.async_get_segments() == []
 
-    entity._map_source.fetch = AsyncMock(return_value={'fields': [0, 0, 0, '{}']})
-    assert await entity.async_get_segments() == [_Segment(id='5', name='Kitchen')]
+    entity._map_source.fetch = AsyncMock(return_value={'mapId': 1, 'fields': [0, 0, 0, '{}']})
+    assert await entity.async_get_segments() == [_Segment(id='map:1:5', name='Kitchen')]
 
-    entity._map_source.fetch = AsyncMock(return_value={'fields': [0, 0, 0, '[null, 123]']})
-    assert await entity.async_get_segments() == [_Segment(id='5', name='Kitchen')]
+    entity._map_source.fetch = AsyncMock(return_value={'mapId': 1, 'fields': [0, 0, 0, '[null, 123]']})
+    assert await entity.async_get_segments() == [_Segment(id='map:1:5', name='Kitchen')]
 
-    entity._map_source.fetch = AsyncMock(return_value={'fields': [0, 0, 0, '[]']})
+    entity._map_source.fetch = AsyncMock(return_value={'mapId': 1, 'fields': [0, 0, 0, '[]']})
     assert await entity.async_get_segments() == []
 
 
-async def test_local_only_does_not_advertise_clean_area_for_vacuum_map_source(hass):
+@pytest.fixture
+def xtl_vacuum(make_device, load_miot_spec):
+    spec = load_miot_spec('xtl.vacuum.xm2216.json')
+    device = make_device(spec, model='xtl.vacuum.xm2216')
+    return device, spec.get_service('vacuum')
+
+
+@pytest.mark.parametrize('object_name', ['account/device/current', None])
+async def test_xtl_account_local_rooms_require_current_map_action(xtl_vacuum, object_name):
+    device, service = xtl_vacuum
+    device.cloud = SimpleNamespace(user_id='test-account', default_server='cn')
+    device.async_call_action = AsyncMock(return_value=MiotResult({
+        'code': 0, 'out': [{'piid': 38, 'value': object_name}] if object_name else [],
+    }))
+    entity = MiotVacuumEntity({'device': device}, service)
+    assert device.local_only
+    assert entity.supported_features & vacuum._CLEAN_AREA_FEATURE
+    assert entity._setup_vacuum_map()
+    entity._map_source.client.async_fetch = AsyncMock(return_value={
+        'mapId': 1,
+        'fields': ['', '', '', '[{"room_id": 7, "name": "Kitchen  "}]'],
+    })
+    segments = await entity.async_get_segments()
+    device.async_call_action.assert_awaited_once_with(17, 12, None)
+    if object_name is None:
+        assert segments == []
+        entity._map_source.client.async_fetch.assert_not_awaited()
+    else:
+        assert segments == [_Segment(id='map:1:7', name='Kitchen')]
+        entity._map_source.client.async_fetch.assert_awaited_once_with(device.cloud, object_name)
+
+
+@pytest.mark.parametrize(('segment_ids', 'map_ids', 'stop_code', 'expected'), [
+    (['map:1:3', 'map:1:4'], [1, 1], 0, 'clean'),
+    (['map:1:3', 'map:1:4'], [1, 1], -1, 'clean'),
+    (['map:1:3', 'map:1:4'], [1, 1], None, 'clean'),
+    (['map:1:3'], [1, 2], -1, 'stop'),
+    (['map:1:3'], [2], 0, 'reject'),
+    (['map:1:3'], [None], 0, 'reject'),
+    (['3'], [1], 0, 'reject'),
+])
+async def test_xtl_room_clean_prepares_with_stop_action(xtl_vacuum, monkeypatch, segment_ids, map_ids, stop_code, expected):
+    device, service = xtl_vacuum
+    device.cloud = SimpleNamespace(user_id='test-account', default_server='cn')
+    entity = MiotVacuumEntity({'device': device}, service)
+    assert entity._setup_vacuum_map()
+    entity._map_source.client.async_fetch = AsyncMock(side_effect=[{'mapId': value} for value in map_ids])
+    calls = []
+
+    async def action(siid, aiid, params):
+        if aiid == 12:
+            return MiotResult({'code': 0, 'out': ['test-account/test-device/0']})
+        calls.append((siid, aiid, params))
+        if aiid == 3 and stop_code is None:
+            raise RuntimeError('stop failed')
+        return MiotResult({'code': stop_code if aiid == 3 else 0})
+
+    async def sleep(delay):
+        calls.append(('sleep', delay))
+
+    monkeypatch.setattr(vacuum.asyncio, 'sleep', sleep)
+    device.async_call_action = action
+    expected_prepare = [(17, 3, None), ('sleep', 2)] if stop_code == 0 else [(17, 3, None)]
+    if expected != 'clean':
+        with pytest.raises(HomeAssistantError, match='current map'):
+            await entity.async_clean_segments(segment_ids)
+        assert calls == (expected_prepare if expected == 'stop' else [])
+    else:
+        await entity.async_clean_segments(segment_ids)
+        assert calls[:-1] == expected_prepare
+        siid, aiid, params = calls[-1]
+        assert (siid, aiid) == (17, 1)
+        assert params[0] == 3
+        assert json.loads(params[1]) == [3, 4]
+
+
+@pytest.mark.parametrize(('invalid_step', 'error'), [
+    ({'action': 'missing'}, 'preparation action not found'),
+    ({'action': 'start_clean', 'params': [3]}, r'start_clean.*expects 2.*got 1'),
+    ({'action': 'stop_clean', 'params': [1]}, r'stop_clean.*expects 0.*got 1'),
+])
+async def test_invalid_later_prepare_step_does_not_stop_device(xtl_vacuum, invalid_step, error):
+    device, service = xtl_vacuum
+    entity = MiotVacuumEntity({'device': device}, service)
+    original = entity.custom_config
+    entity.custom_config = lambda key, default=None: (
+        [{'action': 'stop_clean'}, invalid_step]
+        if key == 'vacuum_room_clean_prepare' else original(key, default)
+    )
+    device.async_call_action = AsyncMock(return_value=MiotResult({'code': 0}))
+    with pytest.raises(HomeAssistantError, match=error):
+        await entity._async_prepare_room_clean()
+    device.async_call_action.assert_not_awaited()
+
+
+async def test_xtl_vacuum_stop_ends_task(xtl_vacuum):
+    device, service = xtl_vacuum
+    entity = MiotVacuumEntity({'device': device}, service)
+    device.async_call_action = AsyncMock(return_value=MiotResult({'code': 0}))
+    await entity.async_stop()
+    device.async_call_action.assert_awaited_once_with(17, 3, None)
+
+
+async def test_no_cloud_does_not_advertise_clean_area_for_vacuum_map_source(hass):
     entity = _make_vacuum(
         hass,
         actions=[_FakeAction('start_vacuum_room_sweep', siid=2, iid=16)],
@@ -540,6 +819,7 @@ async def test_local_only_does_not_advertise_clean_area_for_vacuum_map_source(ha
     )
     entity._supported_features = VacuumEntityFeature(0)
     entity.device.local_only = True
+    entity.device.cloud = None
     entity._setup_vacuum_rooms()
     assert not (entity._supported_features & vacuum._CLEAN_AREA_FEATURE)
 
@@ -548,6 +828,8 @@ async def test_local_only_does_not_advertise_clean_area_for_vacuum_map_source(ha
         hass,
         props=[_FakeProp('room_information', iid=16)],
         actions=[_FakeAction('start_vacuum_room_sweep', iid=16)],
+        settings={'vacuum_room_property': 'room_information',
+                  'vacuum_room_clean_action': 'start_vacuum_room_sweep'},
     )
     local_entity._supported_features = VacuumEntityFeature(0)
     local_entity.device.local_only = True
@@ -573,6 +855,16 @@ async def test_clean_segments_errors(hass):
         await entity.async_clean_segments(['1'])
 
 
+@pytest.mark.parametrize('has_local', [False, True])
+def test_roborock_clean_area_requires_local_transport(make_device, load_miot_spec, has_local):
+    spec = load_miot_spec('xiaomi.vacuum.ov42gl.json')
+    device = make_device(spec, model='roborock.vacuum.a15')
+    device.local = SimpleNamespace() if has_local else None
+    entity = MiotRoborockVacuumEntity({'device': device}, spec.get_service('vacuum'))
+
+    assert bool(entity.supported_features & vacuum._CLEAN_AREA_FEATURE) is has_local
+
+
 async def test_roborock_segments_and_clean(hass):
     entity = object.__new__(MiotRoborockVacuumEntity)
     entity._state_attrs = {'room_mapping': [[16, '100', '客厅'], [17, '101', '卧室']]}
@@ -580,12 +872,12 @@ async def test_roborock_segments_and_clean(hass):
     entity._attr_activity = VacuumActivity.CLEANING
     entity.async_pause = AsyncMock()
     entity.async_miio_command = AsyncMock(return_value=['ok'])
-    entity.get_room_mapping = AsyncMock()
+    entity.get_room_mapping = AsyncMock(return_value=entity._state_attrs['room_mapping'])
 
     segments = await entity.async_get_segments()
-    assert segments == [_Segment(id='16', name='客厅'), _Segment(id='17', name='卧室')]
+    assert segments == [_Segment(id='16:100', name='客厅'), _Segment(id='17:101', name='卧室')]
 
-    await entity.async_clean_segments(['16', '17'])
+    await entity.async_clean_segments([segment.id for segment in segments])
     entity.async_pause.assert_awaited_once()
     entity.async_miio_command.assert_awaited_once_with('app_segment_clean', [{'segments': [16, 17], 'repeat': 1}])
 
@@ -593,13 +885,62 @@ async def test_roborock_segments_and_clean(hass):
     entity._attr_activity = VacuumActivity.DOCKED
     entity.async_pause.reset_mock()
     entity.async_miio_command.reset_mock()
-    await entity.async_clean_segments(['16', 'bad', '16'])
+    await entity.async_clean_segments(['16:100', '16:100'])
     entity.async_pause.assert_not_awaited()
     entity.async_miio_command.assert_awaited_once_with('app_segment_clean', [16])
 
     entity.async_miio_command = AsyncMock(return_value={'error': 'Unsupported'})
     with pytest.raises(HomeAssistantError, match='Unsupported'):
-        await entity.async_clean_segments(['16'])
+        await entity.async_clean_segments(['16:100'])
+
+
+async def test_roborock_does_not_clean_reused_segment_id_on_another_floor(hass):
+    entity = object.__new__(MiotRoborockVacuumEntity)
+    entity._state_attrs = {'room_mapping': [[16, '100', 'First floor']]}
+    entity.device = SimpleNamespace(info=SimpleNamespace(model='roborock.vacuum.a15'))
+    entity._attr_activity = VacuumActivity.DOCKED
+    entity.get_room_mapping = AsyncMock(return_value=[[16, '200', 'Second floor']])
+    entity.async_miio_command = AsyncMock(return_value=['ok'])
+
+    for segment_id in ('16:100', '16'):
+        with pytest.raises(HomeAssistantError, match='current map'):
+            await entity.async_clean_segments([segment_id])
+    entity.async_miio_command.assert_not_awaited()
+    assert await entity.async_get_segments() == [_Segment(id='16:200', name='Second floor')]
+
+
+async def test_miot_room_clean_rechecks_map_after_prepare(hass):
+    entity = _make_vacuum(
+        hass,
+        props=[_FakeProp('room_information'), _FakeProp('cur_map_id', srv='map'), _FakeProp('sweep_type')],
+        actions=[_FakeAction('start_room_sweep')],
+        settings={'vacuum_room_property': 'room_information', 'vacuum_room_clean_action': 'start_room_sweep',
+                  'vacuum_room_clean_prepare': {'property': 'sweep_type', 'value': 7}},
+    )
+    entity.device.async_get_properties.side_effect = [
+        {'map.cur_map_id': 1, 'vacuum.room_information': [{'id': 3, 'name': 'Room'}]},
+        {'map.cur_map_id': 1},
+        {'map.cur_map_id': 2},
+    ]
+    entity.device.async_set_miot_property = AsyncMock(return_value=MiotResult({'code': 0}))
+    segment, = await entity.async_get_segments()
+    with pytest.raises(HomeAssistantError, match='current map'):
+        await entity.async_clean_segments([segment.id])
+    entity.device.async_set_miot_property.assert_awaited_once()
+    entity.async_call_action.assert_not_awaited()
+
+
+async def test_roborock_room_clean_rechecks_map_after_pause():
+    entity = object.__new__(MiotRoborockVacuumEntity)
+    entity.device = SimpleNamespace(info=SimpleNamespace(model='roborock.vacuum.a15'))
+    entity._attr_activity = VacuumActivity.CLEANING
+    entity.get_room_mapping = AsyncMock(side_effect=[[[16, '100']], [[16, '200']]])
+    entity.async_pause = AsyncMock()
+    entity.async_miio_command = AsyncMock(return_value=['ok'])
+    with pytest.raises(HomeAssistantError, match='current map'):
+        await entity.async_clean_segments(['16:100'])
+    entity.async_pause.assert_awaited_once()
+    entity.async_miio_command.assert_not_awaited()
 
 
 async def test_action_empty_out_preserves_cache_and_explicit_empty_list_clears(hass):
@@ -609,42 +950,19 @@ async def test_action_empty_out_preserves_cache_and_explicit_empty_list_clears(h
             _FakeAction('get_map_room_list', siid=10, iid=13),
             _FakeAction('set_room_clean', siid=2, iid=3),
         ],
+        settings={'vacuum_room_action': 'get_map_room_list'},
     )
     entity.async_call_action = AsyncMock(side_effect=[
         MiotResult({'code': 0, 'out': [json.dumps({'room_list': [{'id': 11, 'name': 'Kitchen'}]})]}),
         MiotResult({'code': 0, 'out': []}),
-        MiotResult({'code': 0, 'out': ['[]']}),
+        MiotResult({'code': 0, 'out': [{'piid': 17, 'value': '[]'}]}),
     ])
     assert await entity.async_get_segments() == [_Segment(id='11', name='Kitchen')]
     # No output parameters (out: []) preserves cached segments.
     assert await entity.async_get_segments() == [_Segment(id='11', name='Kitchen')]
-    # Explicit empty room list (out: ['[]']) clears cached segments.
+    # An output parameter containing an empty room list clears cached segments.
     assert await entity.async_get_segments() == []
 
 
-async def test_ov42gl_setup_room_entities_only_adds_rename_texts(hass):
-    entity = object.__new__(MiotOv42glVacuumEntity)
-    entity.hass = hass
-    entity._subs = {}
-    entity._unique_id = 'test-did'
-    entity._name = 'H50 Pro'
-    entity._attr_device_info = {'model': 'xiaomi.vacuum.ov42gl'}
-    srv = _FakeService(actions=[_FakeAction('set_room_clean_configs')])
-    srv.spec = SimpleNamespace(generate_entity_id=lambda _: 'ov42gl_ab12')
-    entity._miot_service = srv
-    entity._async_fetch_rooms = AsyncMock(return_value=[(1, 'Living')])
-    add_buttons = Mock()
-    add_switches = Mock()
-    add_texts = Mock()
-    entity.device = SimpleNamespace(
-        name='H50 Pro',
-        did='test-did',
-        entry=SimpleNamespace(adders={'button': add_buttons, 'switch': add_switches, 'text': add_texts}),
-    )
-    entity._make_rename_room_action = lambda rid, act: AsyncMock()
-
-    await entity._async_setup_room_entities()
-    assert list(entity._subs.keys()) == ['rename_room_1']
-    add_buttons.assert_not_called()
-    add_switches.assert_not_called()
-    add_texts.assert_called_once()
+def test_ov42gl_subclass_removed():
+    assert not hasattr(vacuum, 'MiotOv42glVacuumEntity')

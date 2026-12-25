@@ -11,7 +11,7 @@ from homeassistant.components.vacuum import VacuumEntityFeature
 from homeassistant.util import dt as dt_util
 
 from custom_components.xiaomi_miot.core.vacuum_map import VacuumMapError
-from custom_components.xiaomi_miot import vacuum
+from custom_components.xiaomi_miot.core import vacuum_map
 from custom_components.xiaomi_miot.vacuum import MiotVacuumEntity
 
 
@@ -258,7 +258,7 @@ async def test_object_switch_during_failed_refresh_clears_published_map(hass):
 @pytest.mark.parametrize('retry_after', [None, 120])
 async def test_new_object_bypasses_failure_backoff_but_not_rate_limit(hass, monkeypatch, retry_after):
     clock = Mock(return_value=1000)
-    monkeypatch.setattr(vacuum, 'monotonic', clock)
+    monkeypatch.setattr(vacuum_map, 'monotonic', clock)
     entity = make_entity(hass)
     fetch = entity._map_source.client.async_fetch = AsyncMock(side_effect=[
         VacuumMapError('Download failed', retry_after=retry_after),
@@ -284,7 +284,7 @@ async def test_new_object_bypasses_failure_backoff_but_not_rate_limit(hass, monk
 
 async def test_rate_limit_does_not_follow_cloud_scope_change(hass, monkeypatch):
     clock = Mock(return_value=1000)
-    monkeypatch.setattr(vacuum, 'monotonic', clock)
+    monkeypatch.setattr(vacuum_map, 'monotonic', clock)
     entity = make_entity(hass)
     fetch = entity._map_source.client.async_fetch = AsyncMock(side_effect=[
         VacuumMapError('Download failed', retry_after=120),

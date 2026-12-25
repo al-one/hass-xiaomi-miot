@@ -5,8 +5,10 @@ import base64
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 import json
+import logging
 import math
 import re
+from time import monotonic
 from time import time as _epoch_now
 import zlib
 
@@ -14,6 +16,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar
 from homeassistant.core import HomeAssistant
 from yarl import URL
 
+from .vacuum_map_codec import decrypt_map_payload
 from .xiaomi_cloud import CloudSid, MiotCloud
 
 _SIGNING_API = '/v2/home/get_interim_file_url_pro'
@@ -24,6 +27,8 @@ _MAX_JSON_BYTES = 16 * 1024 * 1024
 _CHUNK_BYTES = 64 * 1024
 _SIGNING_TIMEOUT = 15
 _DOWNLOAD_TIMEOUT = ClientTimeout(total=15)
+MAP_FETCH_SKIPPED = object()
+_LOGGER = logging.getLogger(__name__)
 
 
 class VacuumMapError(Exception):
@@ -93,17 +98,29 @@ def _retry_after(value: str | None) -> float | None:
     return seconds if math.isfinite(seconds) else None
 
 
-def _decode_map(data: bytearray) -> dict:
+def _decode_map(data: bytearray, *, model: str | None = None, did: str | None = None) -> dict:
     try:
-        compressed = base64.b64decode(data.strip(), validate=True)
-        inflater = zlib.decompressobj()
-        raw = inflater.decompress(compressed, _MAX_JSON_BYTES + 1)
-        if len(raw) > _MAX_JSON_BYTES:
-            raise VacuumMapError("Vacuum map decode: JSON too large")
-        if not inflater.eof or inflater.unused_data:
-            raise VacuumMapError("Vacuum map decode: invalid zlib stream")
-        decoded = json.loads(raw)
-    except (ValueError, zlib.error, RecursionError):
+        stripped = bytes(data).strip()
+        if stripped.startswith(b'{'):
+            if len(stripped) > _MAX_JSON_BYTES:
+                raise VacuumMapError("Vacuum map decode: JSON too large")
+            decoded = json.loads(stripped)
+            if decoded.get("version") == 2 and isinstance(decoded.get("data"), str):
+                if not model or not did:
+                    raise VacuumMapError("Vacuum map decode: missing device metadata")
+                decoded = decrypt_map_payload(stripped, model, did, max_bytes=_MAX_JSON_BYTES)
+        else:
+            compressed = base64.b64decode(b''.join(stripped.split()), validate=True)
+            inflater = zlib.decompressobj()
+            raw = inflater.decompress(compressed, _MAX_JSON_BYTES + 1)
+            if len(raw) > _MAX_JSON_BYTES:
+                raise VacuumMapError("Vacuum map decode: JSON too large")
+            if not inflater.eof or inflater.unused_data:
+                raise VacuumMapError("Vacuum map decode: invalid zlib stream")
+            decoded = json.loads(raw)
+    except VacuumMapError:
+        raise
+    except (ValueError, KeyError, TypeError, zlib.error, RecursionError):
         raise VacuumMapError("Vacuum map decode: invalid payload") from None
     if not isinstance(decoded, dict):
         raise VacuumMapError("Vacuum map decode: expected a JSON object")
@@ -118,8 +135,10 @@ def vacuum_map_cloud_scope(cloud: MiotCloud) -> tuple[str, str]:
 class VacuumMapClient:
     """Cache only the signed URL; callers serialize fetches for one device."""
 
-    def __init__(self, hass: HomeAssistant):
+    def __init__(self, hass: HomeAssistant, *, model: str | None = None, did: str | None = None):
         self._hass = hass
+        self._model = model
+        self._did = str(did) if did is not None else None
         self._cached: tuple[tuple, URL, float] | None = None
         self._generation = 0
 
@@ -177,7 +196,12 @@ class VacuumMapClient:
             status, body = await self._async_download(url)
             check_scope()
             if status not in (401, 403):
-                result = await self._hass.async_add_executor_job(_decode_map, body)
+                if self._model and self._did:
+                    result = await self._hass.async_add_executor_job(
+                        lambda: _decode_map(body, model=self._model, did=self._did)
+                    )
+                else:
+                    result = await self._hass.async_add_executor_job(_decode_map, body)
                 check_scope()
                 return result
             self._cached = None
@@ -215,3 +239,83 @@ class VacuumMapClient:
             raise VacuumMapError("Vacuum map download timed out") from None
         except (ClientError, ValueError, OSError):
             raise VacuumMapError("Vacuum map download failed") from None
+
+
+class VacuumMapSource:
+    """Share in-flight downloads and backoff across consumers of one device."""
+
+    @classmethod
+    def for_device(cls, device, hass):
+        if (source := getattr(device, '_vacuum_map_source', None)) is None:
+            source = device._vacuum_map_source = cls(
+                hass, model=getattr(device, 'model', None), did=device.did,
+            )
+        return source
+
+    def __init__(self, hass, *, model=None, did=None):
+        self.hass = hass
+        self.client = VacuumMapClient(hass, model=model, did=did)
+        self.users = 0
+        self.task = None
+        self.key = None
+        self.generation = 0
+        self.retry_at = 0
+        self.rate_limit_until = 0
+        self.failures = 0
+
+    async def async_request(self, key, retry_interval):
+        task = self.task
+        if task is not None and not task.done():
+            if self.key != key:
+                return MAP_FETCH_SKIPPED
+        else:
+            if self.key != key:
+                if self.key is None or self.key[2:] != key[2:]:
+                    self.rate_limit_until = 0
+                self.key = key
+                self.retry_at = 0
+                self.failures = 0
+            if monotonic() < max(self.retry_at, self.rate_limit_until):
+                return MAP_FETCH_SKIPPED
+            task = self.task = self.hass.async_create_background_task(
+                self.fetch(key[0], key[1], retry_interval), 'xiaomi_miot vacuum map download',
+            )
+            task.add_done_callback(self.release)
+        generation = self.generation
+        try:
+            result = await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if not task.cancelled() or asyncio.current_task().cancelling():
+                raise
+            return MAP_FETCH_SKIPPED
+        return result if self.generation == generation else MAP_FETCH_SKIPPED
+
+    def clear(self):
+        self.client.clear()
+        if self.task and not self.task.done():
+            self.task.cancel()
+        self.generation += 1
+        self.retry_at = 0
+        self.failures = 0
+
+    def release(self, task):
+        if self.task is task:
+            self.task = None
+
+    async def fetch(self, cloud, name, retry_interval):
+        try:
+            result = await self.client.async_fetch(cloud, name)
+        except VacuumMapError as exc:
+            self.failures += 1
+            delay = min(300, retry_interval * 2 ** min(self.failures, 8))
+            now = monotonic()
+            self.retry_at = now + delay
+            if exc.retry_after is not None:
+                self.rate_limit_until = now + exc.retry_after
+            _LOGGER.debug('Vacuum map refresh failed: %s', exc)
+            return None
+        self.failures = 0
+        self.retry_at = 0
+        return result
+
+
