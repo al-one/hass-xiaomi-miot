@@ -12,6 +12,12 @@ from homeassistant.components.vacuum import (  # noqa: F401
     VacuumActivity,
     VacuumEntityFeature,  # v2022.5
 )
+try:
+    from homeassistant.components.vacuum import Segment
+except ImportError:  # HA < 2026.3
+    Segment = None
+
+_CLEAN_AREA_FEATURE = getattr(VacuumEntityFeature, 'CLEAN_AREA', None)
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.components.select import SelectEntity
 from homeassistant.components.time import TimeEntity
@@ -179,6 +185,12 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
     _map_auto_epoch = 0
     _map_auto_waiter = None
     _map_tick_task = None
+    _room_source = None
+    _room_source_params = None
+    _room_template = None
+    _room_clean_action = None
+    _room_clean_params = None
+    _room_segments_cache = None
 
     def __init__(self, config: dict, miot_service: MiotService):
         super().__init__(miot_service, config=config, logger=_LOGGER)
@@ -228,6 +240,232 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
         if self._act_locate:
             self._supported_features |= VacuumEntityFeature.LOCATE
         self._supported_features |= VacuumEntityFeature.SEND_COMMAND
+        self._setup_vacuum_rooms()
+
+    def _find_spec_property(self, name: str):
+        spec = getattr(self._miot_service, 'spec', None)
+        if not name or not self._miot_service:
+            return None
+        candidates = (name, name.replace('-', '_'), name.replace('_', '-'))
+        if prop := self._miot_service.get_property(*candidates):
+            return prop
+        if spec:
+            for srv in spec.services.values():
+                if prop := srv.get_property(*candidates):
+                    return prop
+        return None
+
+    def _find_spec_action(self, name: str):
+        spec = getattr(self._miot_service, 'spec', None)
+        if not name or not self._miot_service:
+            return None
+        candidates = (name, name.replace('-', '_'), name.replace('_', '-'))
+        if act := self._miot_service.get_action(*candidates):
+            return act
+        if spec:
+            for srv in spec.services.values():
+                if act := srv.get_action(*candidates):
+                    return act
+        return None
+
+    def _setup_vacuum_rooms(self):
+        source = self.custom_config('vacuum_room_source')
+        source_params = self.custom_config('vacuum_room_source_params')
+        template = self.custom_config('vacuum_room_template')
+        clean_action = self.custom_config('vacuum_room_clean_action')
+        clean_params = self.custom_config('vacuum_room_clean_params')
+
+        # Built-in zero-config defaults for the two most common MIoT room schemas.
+        if not source and not clean_action:
+            if self._find_spec_property('room_information'):
+                if self._find_spec_action('start_vacuum_room_sweep'):
+                    source = 'property:room_information'
+                    clean_action = 'start_vacuum_room_sweep'
+                    clean_params = clean_params or '{{ [area_ids | join(",")] }}'
+                elif self._find_spec_action('start_room_sweep'):
+                    source = 'property:room_information'
+                    clean_action = 'start_room_sweep'
+                    clean_params = clean_params or '{{ [area_ids | join(",")] }}'
+            elif self._find_spec_action('get_map_room_list'):
+                if self._find_spec_action('start_room_sweep'):
+                    source = 'action:get_map_room_list'
+                    clean_action = 'start_room_sweep'
+                    clean_params = clean_params or '{{ [area_ids | join(",")] }}'
+                elif self._find_spec_action('set_room_clean'):
+                    source = 'action:get_map_room_list'
+                    clean_action = 'set_room_clean'
+                    clean_params = clean_params or '{{ [area_ids | join(",")] }}'
+
+        self._room_source = source.strip() if isinstance(source, str) and source.strip() else None
+        self._room_source_params = source_params if isinstance(source_params, str) and source_params.strip() else None
+        self._room_template = template if isinstance(template, str) and template.strip() else None
+        self._room_clean_action = clean_action.strip() if isinstance(clean_action, str) and clean_action.strip() else None
+        self._room_clean_params = clean_params if isinstance(clean_params, str) and clean_params.strip() else None
+
+        if self._room_source and self._room_clean_action and _CLEAN_AREA_FEATURE is not None:
+            self._supported_features |= _CLEAN_AREA_FEATURE
+
+    def _render_room_template(self, tpl_str: str, context: dict, *, parse_result: bool = True):
+        if not tpl_str or not self.hass:
+            return None
+        try:
+            return Template(tpl_str, self.hass).async_render(context, parse_result=parse_result)
+        except TemplateError:
+            _LOGGER.debug('Vacuum room template failed')
+            return None
+
+    @staticmethod
+    def _parse_maybe_json(value):
+        if isinstance(value, str):
+            text = value.strip()
+            if text and text[0] in ('{', '['):
+                try:
+                    return json.loads(text)
+                except (TypeError, ValueError):
+                    return value
+        return value
+
+    @staticmethod
+    def _extract_room_action_output(result):
+        if result is None:
+            return None
+        out = None
+        if isinstance(result, dict):
+            out = result.get('out')
+        else:
+            out = getattr(result, 'out', None)
+            if out is None and hasattr(result, 'data') and isinstance(result.data, dict):
+                out = result.data.get('out')
+            elif out is None and hasattr(result, 'result'):
+                out = result.result
+        if isinstance(out, list) and len(out) == 1:
+            return MiotVacuumEntity._parse_maybe_json(out[0])
+        return MiotVacuumEntity._parse_maybe_json(out)
+
+    @staticmethod
+    def _normalize_room_segments(raw) -> list | None:
+        """Return None for invalid room data, distinct from an empty room list."""
+        if isinstance(raw, str):
+            raw = MiotVacuumEntity._parse_maybe_json(raw)
+        if isinstance(raw, dict):
+            for key in ('rooms', 'room_list', 'roomList', 'segments'):
+                if isinstance(raw.get(key), list):
+                    raw = raw[key]
+                    break
+        if not isinstance(raw, list):
+            return None
+        if not raw:
+            return []
+        segments = []
+        seen = set()
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            rid = item.get('id')
+            if rid is None or isinstance(rid, bool):
+                continue
+            rid_str = str(rid).strip()
+            if not rid_str or rid_str in seen:
+                continue
+            seen.add(rid_str)
+            name = item.get('name')
+            name_str = str(name).strip() if name is not None and str(name).strip() else f'Room {rid_str}'
+            segments.append(Segment(id=rid_str, name=name_str))
+        return segments or None
+
+    async def _async_fetch_room_source(self):
+        source = self._room_source
+        if not source:
+            return None
+        if source == 'map_data':
+            return self._map_data
+        if source.startswith('property:'):
+            prop_name = source.split(':', 1)[1].strip()
+            prop = self._find_spec_property(prop_name)
+            if not prop:
+                return None
+            results = await self.async_get_properties(
+                {prop.full_name: {'siid': prop.siid, 'piid': prop.iid}},
+                update_entity=False,
+            )
+            value = results.get(prop.full_name)
+            if value is None:
+                props = getattr(self.device, 'props', None) or {}
+                value = props.get(prop.full_name)
+                if value is None:
+                    value = props.get(prop_name)
+            return self._parse_maybe_json(value)
+        if source.startswith('action:'):
+            act_name = source.split(':', 1)[1].strip()
+            act = self._find_spec_action(act_name)
+            if not act:
+                return None
+            params = []
+            if self._room_source_params:
+                props = getattr(self.device, 'props', None) or {}
+                attrs = {k: v for k, v in props.items() if not k.endswith('.error') and f'{k}.error' not in props}
+                cloud = getattr(self.device, 'cloud', None)
+                rendered = self._render_room_template(self._room_source_params, {
+                    'attrs': attrs,
+                    'did': str(getattr(self.device, 'did', '') or ''),
+                    'uid': str(getattr(cloud, 'user_id', '') or ''),
+                })
+                if not isinstance(rendered, list):
+                    return None
+                params = rendered
+            try:
+                result = await self.async_call_action(act, params)
+            except Exception as exc:
+                _LOGGER.debug('Vacuum room action %s failed: %s', act_name, exc)
+                return None
+            if not result or not getattr(result, 'is_success', False):
+                return None
+            return self._extract_room_action_output(result)
+        return None
+
+    async def async_get_segments(self):
+        """Return rooms exposed by the vacuum for native HA area cleaning."""
+        if not self._room_source or Segment is None:
+            return []
+        raw = await self._async_fetch_room_source()
+        if raw is None:
+            return list(self._room_segments_cache or [])
+        if self._room_template:
+            data = self._render_room_template(self._room_template, {
+                'room_data': raw,
+                'map_data': self._map_data,
+            })
+        else:
+            data = raw
+        segments = self._normalize_room_segments(data)
+        if segments is not None:
+            self._room_segments_cache = list(segments)
+            return segments
+        return list(self._room_segments_cache or [])
+
+    async def async_clean_segments(self, segment_ids, **kwargs):
+        """Clean the specified vacuum segment IDs."""
+        ids = [str(sid).strip() for sid in (segment_ids or []) if sid is not None and str(sid).strip()]
+        if not ids:
+            return
+        if not self._room_clean_action:
+            raise HomeAssistantError('Room cleaning action is not configured')
+        act = self._find_spec_action(self._room_clean_action)
+        if not act:
+            raise HomeAssistantError(f'Room cleaning action not found: {self._room_clean_action}')
+        if self._room_clean_params:
+            params = self._render_room_template(self._room_clean_params, {
+                'area_ids': ids,
+                'segment_ids': ids,
+            })
+            if not isinstance(params, list):
+                raise HomeAssistantError('Invalid vacuum_room_clean_params template result')
+        else:
+            params = [','.join(ids)]
+        result = await self.async_call_action(act, params)
+        if not result or not getattr(result, 'is_success', False):
+            reason = (getattr(result, 'error', None) or getattr(result, 'spec_error', None)) if result else 'no response'
+            raise HomeAssistantError(f'Failed to start room sweep: {reason}')
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
@@ -526,6 +764,8 @@ class MiotRoborockVacuumEntity(MiotVacuumEntity):
         self._supported_features |= VacuumEntityFeature.PAUSE
         self._supported_features |= VacuumEntityFeature.LOCATE
         self._supported_features |= VacuumEntityFeature.SEND_COMMAND
+        if _CLEAN_AREA_FEATURE is not None:
+            self._supported_features |= _CLEAN_AREA_FEATURE
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
@@ -622,6 +862,46 @@ class MiotRoborockVacuumEntity(MiotVacuumEntity):
         if not dvc:
             raise NotImplementedError()
         return await self.async_miio_command(command, params)
+
+    async def async_get_segments(self):
+        """Return rooms exposed by Roborock room mapping."""
+        if Segment is None:
+            return []
+        rooms = self._state_attrs.get('room_mapping')
+        if not rooms:
+            rooms = await self.get_room_mapping() or []
+        segments = []
+        seen = set()
+        for r in rooms:
+            if not isinstance(r, (list, tuple)) or len(r) < 1:
+                continue
+            rid = str(r[0]).strip()
+            if not rid or rid in seen:
+                continue
+            seen.add(rid)
+            name = str(r[2]).strip() if len(r) >= 3 and str(r[2]).strip() else f'Room {rid}'
+            segments.append(Segment(id=rid, name=name))
+        return segments
+
+    async def async_clean_segments(self, segment_ids, **kwargs):
+        """Clean the specified Roborock segments."""
+        segments = []
+        for sid in segment_ids or []:
+            try:
+                seg = int(sid)
+            except (TypeError, ValueError):
+                continue
+            if seg not in segments:
+                segments.append(seg)
+        if not segments:
+            return
+        if self.state == VacuumActivity.CLEANING:
+            await self.async_pause()
+            await asyncio.sleep(1)
+        if self.model in ['roborock.vacuum.m1s']:
+            await self.async_miio_command('app_segment_clean', segments)
+        else:
+            await self.async_miio_command('app_segment_clean', [{'segments': segments, 'repeat': 1}])
 
     async def async_start_clean_segment(self, segment, repeat=1, **kwargs):
         segments = []
@@ -913,111 +1193,32 @@ class MiotOv42glVacuumEntity(MiotVacuumEntity):
         return [(r[0], r[1]) for r in cached] if cached else []
 
     async def _async_setup_room_entities(self):
-        # Room list is fetched once here, at platform setup, matching this
-        # device's actual behavior: it doesn't reflect an app-side rename
-        # back into `room_information` in real time either, so periodic
-        # re-polling wouldn't gain much - a Home Assistant restart already
-        # picks up any change made from the app. _async_fetch_rooms() falls
-        # back to a cached list on its own if the live read fails, so `rooms`
-        # only comes back empty on a first-ever setup with no cache yet.
+        # Per-room / multi-room cleaning is handled natively via CLEAN_AREA
+        # (async_get_segments / async_clean_segments) on MiotVacuumEntity.
+        # Keep room rename text entities when supported by the device.
+        rename_action = self._miot_service.get_action('set_room_clean_configs')
+        add_texts = self.device.entry.adders.get('text')
+        if not (rename_action and add_texts):
+            return
         rooms = await self._async_fetch_rooms()
         if not rooms:
             return
-        add_buttons = self.device.entry.adders.get('button')
-        add_switches = self.device.entry.adders.get('switch')
-        add_texts = self.device.entry.adders.get('text')
-        if not (add_buttons and add_switches):
-            return
 
-        from .button import ButtonSubEntity
         from .text import TextSubEntity
 
-        rename_action = self._miot_service.get_action('set_room_clean_configs')
-
-        room_switches = {}
-        new_buttons, new_switches, new_texts = [], [], []
+        new_texts = []
         for room_id, room_name in rooms:
-            # Explicit `entity_id` (slugified from the room name, e.g.
-            # "Living room" -> select_room_ab12_living_room) rather than
-            # letting Home Assistant derive one from the entity's full
-            # display name (which would fold in the device's own name too,
-            # producing an unpredictable id that differs per installation).
-            # Prefixed with this device's own entity_id_prefix (the same
-            # MAC-derived prefix every other entity in this integration
-            # uses) so a second H50 Pro in the same house doesn't collide
-            # with this one's room entities - e.g. two vacuums both having a
-            # "Living room" would otherwise fight over the same
-            # switch.select_room_living_room.
-            sub = f'clean_room_{room_id}'
-            self._subs[sub] = ButtonSubEntity(self, sub, option={
-                'name': f'{self.device_name} Clean Room: {room_name}',
-                'entity_id': f'{self.entity_id_prefix}_clean_room_{room_name}',
-                'async_press_action': self._async_clean_rooms,
-                'press_kwargs': {'room_ids': [room_id]},
+            sub = f'rename_room_{room_id}'
+            self._subs[sub] = TextSubEntity(self, sub, option={
+                'name': f'{self.device_name} Rename Room: {room_name}',
+                'entity_id': f'{self.entity_id_prefix}_rename_room_{room_name}',
+                'native_value': room_name,
+                'async_set_value_action': self._make_rename_room_action(room_id, rename_action),
             })
-            new_buttons.append(self._subs[sub])
+            new_texts.append(self._subs[sub])
 
-            sub = f'select_room_{room_id}'
-            self._subs[sub] = _StagingSwitch(self, sub, option={
-                'name': f'{self.device_name} Select Room: {room_name}',
-                'entity_id': f'{self.entity_id_prefix}_select_room_{room_name}',
-            })
-            room_switches[room_id] = self._subs[sub]
-            new_switches.append(self._subs[sub])
-
-            if rename_action and add_texts:
-                sub = f'rename_room_{room_id}'
-                self._subs[sub] = TextSubEntity(self, sub, option={
-                    'name': f'{self.device_name} Rename Room: {room_name}',
-                    'entity_id': f'{self.entity_id_prefix}_rename_room_{room_name}',
-                    'native_value': room_name,
-                    'async_set_value_action': self._make_rename_room_action(room_id, rename_action),
-                })
-                new_texts.append(self._subs[sub])
-
-        sweep_action = self._miot_service.get_action('start_vacuum_room_sweep')
-        if sweep_action:
-            sub = 'clean_selected_rooms'
-            self._subs[sub] = ButtonSubEntity(self, sub, option={
-                'name': f'{self.device_name} Clean Selected Rooms',
-                'entity_id': f'{self.entity_id_prefix}_clean_selected_rooms',
-                'async_press_action': self._async_clean_selected_rooms,
-                'press_kwargs': {'room_switches': room_switches},
-            })
-            new_buttons.append(self._subs[sub])
-
-        add_buttons(new_buttons, update_before_add=False)
-        add_switches(new_switches, update_before_add=False)
-        if new_texts and add_texts:
+        if new_texts:
             add_texts(new_texts, update_before_add=False)
-
-    async def _async_clean_rooms(self, room_ids, **kwargs):
-        act = self._miot_service.get_action('start_vacuum_room_sweep')
-        if not act:
-            return False
-        result = await self.async_call_action(act, [','.join(str(r) for r in room_ids)])
-        if not result or not result.is_success:
-            # Surfaced as a HA notification/toast - a rejected room-sweep
-            # (e.g. the device reporting offline to the cloud, a stale
-            # room id after a re-map) previously failed silently: the
-            # button press returned False with no exception, no log at the
-            # default level, and the room switches were reset to off right
-            # after regardless, giving no indication anything went wrong.
-            reason = (result.error or result.spec_error) if result else 'no response'
-            raise HomeAssistantError(f'Failed to start room sweep: {reason}')
-        return True
-
-    async def _async_clean_selected_rooms(self, room_switches, **kwargs):
-        selected = [room_id for room_id, sw in room_switches.items() if sw.is_on]
-        if not selected:
-            self.logger.warning('%s: Clean Selected Rooms pressed with no rooms selected', self.name_model)
-            return False
-        ok = await self._async_clean_rooms(selected)
-        for sw in room_switches.values():
-            if sw.is_on:
-                sw._attr_is_on = False
-                sw.async_write_ha_state()
-        return ok
 
     def _make_rename_room_action(self, room_id, rename_action):
         async def _do_rename(entity, value):
