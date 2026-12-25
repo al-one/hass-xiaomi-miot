@@ -579,7 +579,7 @@ async def test_roborock_segments_and_clean(hass):
     entity.device = SimpleNamespace(info=SimpleNamespace(model='roborock.vacuum.a15'))
     entity._attr_activity = VacuumActivity.CLEANING
     entity.async_pause = AsyncMock()
-    entity.async_miio_command = AsyncMock()
+    entity.async_miio_command = AsyncMock(return_value=['ok'])
     entity.get_room_mapping = AsyncMock()
 
     segments = await entity.async_get_segments()
@@ -596,6 +596,30 @@ async def test_roborock_segments_and_clean(hass):
     await entity.async_clean_segments(['16', 'bad', '16'])
     entity.async_pause.assert_not_awaited()
     entity.async_miio_command.assert_awaited_once_with('app_segment_clean', [16])
+
+    entity.async_miio_command = AsyncMock(return_value={'error': 'Unsupported'})
+    with pytest.raises(HomeAssistantError, match='Unsupported'):
+        await entity.async_clean_segments(['16'])
+
+
+async def test_action_empty_out_preserves_cache_and_explicit_empty_list_clears(hass):
+    entity = _make_vacuum(
+        hass,
+        actions=[
+            _FakeAction('get_map_room_list', siid=10, iid=13),
+            _FakeAction('set_room_clean', siid=2, iid=3),
+        ],
+    )
+    entity.async_call_action = AsyncMock(side_effect=[
+        MiotResult({'code': 0, 'out': [json.dumps({'room_list': [{'id': 11, 'name': 'Kitchen'}]})]}),
+        MiotResult({'code': 0, 'out': []}),
+        MiotResult({'code': 0, 'out': ['[]']}),
+    ])
+    assert await entity.async_get_segments() == [_Segment(id='11', name='Kitchen')]
+    # No output parameters (out: []) preserves cached segments.
+    assert await entity.async_get_segments() == [_Segment(id='11', name='Kitchen')]
+    # Explicit empty room list (out: ['[]']) clears cached segments.
+    assert await entity.async_get_segments() == []
 
 
 async def test_ov42gl_setup_room_entities_only_adds_rename_texts(hass):

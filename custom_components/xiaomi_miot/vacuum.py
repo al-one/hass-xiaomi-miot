@@ -383,7 +383,9 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
     @staticmethod
     def _extract_room_action_output(result):
         out = result.get('out')
-        if isinstance(out, list) and len(out) == 1:
+        if not isinstance(out, list) or not out:
+            return None
+        if len(out) == 1:
             return MiotVacuumEntity._parse_maybe_json(out[0])
         return MiotVacuumEntity._parse_maybe_json(out)
 
@@ -995,9 +997,12 @@ class MiotRoborockVacuumEntity(MiotVacuumEntity):
             await self.async_pause()
             await asyncio.sleep(1)
         if self.model in ['roborock.vacuum.m1s']:
-            await self.async_miio_command('app_segment_clean', segments)
+            result = await self.async_miio_command('app_segment_clean', segments)
         else:
-            await self.async_miio_command('app_segment_clean', [{'segments': segments, 'repeat': 1}])
+            result = await self.async_miio_command('app_segment_clean', [{'segments': segments, 'repeat': 1}])
+        if not result or (isinstance(result, dict) and result.get('error')) or result == 'unknown_method':
+            reason = result.get('error') if isinstance(result, dict) else (result or 'no response')
+            raise HomeAssistantError(f'Failed to start room sweep: {reason}')
 
     async def async_start_clean_segment(self, segment, repeat=1, **kwargs):
         segments = []
