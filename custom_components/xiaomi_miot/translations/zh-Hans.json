@@ -101,6 +101,7 @@
             "invalid_auth": "登录失败\n{tip}",
             "need_captcha": "需要图形验证码",
             "save_failed": "保存失败，请重试",
+            "invalid_yaml": "自定义配置 YAML 必须是键值对格式（mapping）。",
             "unknown": "未知错误",
             "cannot_send_verify": "无法发送验证码，请稍后重试。",
             "verify_invalid": "验证码未通过，请核对由本集成发送的验证码。",
