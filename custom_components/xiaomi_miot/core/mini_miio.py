@@ -267,7 +267,7 @@ class AsyncMiIO(BasemiIO, BaseProtocol):
             pass
         return False
 
-    async def send(self, method: str, params: Union[dict, list] = None, tries=3):
+    async def send(self, method: str, params: Union[dict, list] = None, tries=3, timeout=None):
         """Send command to miIO device and get result from it. Params can be
         dict or list depend on command.
 
@@ -277,46 +277,58 @@ class AsyncMiIO(BasemiIO, BaseProtocol):
         - {'id':123,'result':...} - device answered on cmd with good result
         - {'id':123,'error':...}
         """
+        timeout = timeout or self.timeout
         offline = False
         for _ in range(0, tries):
             sock = AsyncSocket()
-            sock.settimeout(self.timeout)
+            sock.settimeout(timeout)
+            connected = False
+            ping_attempted = False
             try:
                 # create socket every time for reset connection, because we can
                 # reseive answer on previous request or request from another
                 # thread
-                await sock.connect(self.addr)
+                async with asyncio.timeout(timeout):
+                    await sock.connect(self.addr)
+                    connected = True
 
-                # need device_id for send command, can get it from ping cmd
-                if self.delta_ts is None and not await self.ping(sock):
-                    # device doesn't answered on ping
-                    offline = True
-                    continue
+                    # need device_id for send command, can get it from ping cmd
+                    if self.delta_ts is None:
+                        ping_attempted = True
+                        if not await self.ping(sock):
+                            # device doesn't answered on ping
+                            offline = True
+                            continue
+                        ping_attempted = False
 
-                # pack each time for new message id
-                msg_id = random.randint(100000000, 999999999)
-                raw_send = self._pack_raw(msg_id, method, params)
-                sock.sendto(raw_send)
-                # can receive more than 1024 bytes (1056 approximate maximum)
-                raw_recv = await sock.recv(10240)
-                data = self._unpack_raw(raw_recv).rstrip(b"\x00")
+                    # pack each time for new message id
+                    msg_id = random.randint(100000000, 999999999)
+                    raw_send = self._pack_raw(msg_id, method, params)
+                    sock.sendto(raw_send)
+                    # can receive more than 1024 bytes (1056 approximate maximum)
+                    raw_recv = await sock.recv(10240)
+                    data = self._unpack_raw(raw_recv).rstrip(b"\x00")
 
-                if data == b"":
-                    # mgl03 fw 1.4.6_0012 without Internet respond on miIO.info
-                    # command with empty answer
-                    continue
+                    if data == b"":
+                        # mgl03 fw 1.4.6_0012 without Internet respond on miIO.info
+                        # command with empty answer
+                        continue
 
-                data = json.loads(data)
-                # check if we received response for our cmd
-                if data["id"] != msg_id:
-                    _LOGGER.debug(f"{self.addr[0]} | wrong answer ID")
-                    continue
+                    data = json.loads(data)
+                    # check if we received response for our cmd
+                    if data["id"] != msg_id:
+                        _LOGGER.debug(f"{self.addr[0]} | wrong answer ID")
+                        continue
 
-                return data
+                    return data
 
+            except asyncio.CancelledError:
+                self.delta_ts = None
+                raise
             except (asyncio.TimeoutError, OSError):
                 # OSError: [Errno 101] Network unreachable
-                pass
+                if not connected or (ping_attempted and self.delta_ts is None):
+                    offline = True
             except Exception as e:
                 _LOGGER.debug(f"{self.addr[0]} | {method}", exc_info=e)
             finally:

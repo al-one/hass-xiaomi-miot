@@ -1,15 +1,19 @@
 import logging
 import copy
 import re
+import json
+import time
 from typing import TYPE_CHECKING, Optional, Callable
 from datetime import timedelta
 from functools import cached_property
+import aiohttp
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import TemplateError
 from homeassistant.const import CONF_HOST, CONF_TOKEN, CONF_MODEL, CONF_USERNAME, EntityCategory
 from homeassistant.util import dt
 from homeassistant.components import persistent_notification
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 import homeassistant.helpers.device_registry as dr
 
 from .const import (
@@ -56,6 +60,12 @@ InfoConverter = InfoConv().with_option(
     device_class='update',
     entity_category=EntityCategory.DIAGNOSTIC,
 )
+
+LOCAL_FAILS_THRESHOLD = 3
+LOCAL_BACKOFF_SECONDS = 300
+LOCAL_BACKOFF_MAX_SECONDS = 1800
+LOCAL_POLL_TRIES = 1
+LOCAL_POLL_TIMEOUT = 3
 
 
 class DeviceInfo:
@@ -177,8 +187,11 @@ class Device(CustomConfigHelper):
     miot_results = None
     _local_fails = 0
     _local_state = None
+    _local_backoff_until = 0
     _cloud_fails = 0
     _cloud_state = None
+    _cloud_chunk_fails: dict[str, int] | None = None
+    _lan_check_fails = 0
     _proxy_device = None
     _miot_mapping = None
     _exclude_miot_services = None
@@ -198,11 +211,20 @@ class Device(CustomConfigHelper):
         self.converters: list[BaseConv] = []
         self.coordinators: list[DataCoordinator] = []
         self.main_coordinators: list[DataCoordinator] = []
+        self.vacuum_map_coordinator: Optional[DataCoordinator] = None
+        self._local_fails = 0
+        self._local_state = None
+        self._local_backoff_until = 0
         self.log = logging.getLogger(f'{__name__}.{self.model}')
+        self._cloud_chunk_fails = {}
 
     async def async_init(self):
         if not self.cloud_only:
             self.local = MiotDevice.from_device(self)
+        # must be set before get_spec(), which builds the converters
+        self._exclude_miot_services = self.custom_config_list('exclude_miot_services', [])
+        self._exclude_miot_properties = self.custom_config_list('exclude_miot_properties', [])
+        self._unreadable_properties = self.custom_config_bool('unreadable_properties')
         spec = await self.get_spec()
         if spec and self.local and not self.cloud_only:
             self.miio2miot = Miio2MiotHelper.from_model(self.hass, self.model, spec)
@@ -217,10 +239,6 @@ class Device(CustomConfigHelper):
                 self.local = parent.local
                 self._proxy_device = parent if self.local else None
                 self.log.info('Proxy local device: %s', self.local)
-
-        self._exclude_miot_services = self.custom_config_list('exclude_miot_services', [])
-        self._exclude_miot_properties = self.custom_config_list('exclude_miot_properties', [])
-        self._unreadable_properties = self.custom_config_bool('unreadable_properties')
 
         if not self.coordinators:
             await self.init_coordinators()
@@ -254,6 +272,7 @@ class Device(CustomConfigHelper):
         self.local = local
         self._local_fails = 0
         self._local_state = None
+        self._local_backoff_until = 0
         self.log.warning(
             '%s: Refreshed local connection after address or token changed: %s -> %s',
             self.name,
@@ -606,6 +625,20 @@ class Device(CustomConfigHelper):
             lst.append(
                 DataCoordinator(self, self.update_miio_commands, update_interval=timedelta(seconds=interval)),
             )
+        if self.vacuum_map_property and not self.custom_config_bool('disable_map_camera'):
+            # Own, much slower coordinator: this downloads+decrypts a cloud
+            # file (not a local miIO property poll), so it's independent of
+            # the interval/chunk_coordinators tuning above. 30s matches how
+            # fluidly a live cleaning session's robot position/trail update
+            # without pushing so hard it risks Xiaomi cloud rate-limiting.
+            # This is the single source of truth for the decoded map
+            # (Device.data['vacuum_map']) - camera.py's RobotMapCamera reads
+            # it via self.vacuum_map_coordinator instead of downloading its
+            # own copy, so gating on the same `disable_map_camera` flag the
+            # camera used to check on its own actually stops all cloud
+            # polling for opted-out users, not just the camera's rendering.
+            self.vacuum_map_coordinator = DataCoordinator(self, self.update_vacuum_map, update_interval=timedelta(seconds=30))
+            lst.append(self.vacuum_map_coordinator)
         self.coordinators.extend(lst)
 
         idx = 0
@@ -638,6 +671,11 @@ class Device(CustomConfigHelper):
                 return result
             return _update
 
+        def cloud_update_factory(mapping, chunk_name):
+            async def _update():
+                return await self.update_miot_cloud_chunk(mapping, chunk_name=chunk_name)
+            return _update
+
         index = 0
         for chunk in chunks:
             index += 1
@@ -655,6 +693,19 @@ class Device(CustomConfigHelper):
             ) or {}
             for k in mapping.keys():
                 all_mapping.pop(k, None)
+            if chunk.get('cloud') and self.cloud and not self.local_only:
+                # values the device misreports locally: always polled through the cloud,
+                # as an auxiliary chunk that never becomes the main coordinator
+                name = f'chunk_{index}_cloud'
+                if chunk.get('notify'):
+                    self.log.warning('Cloud chunk %s ignores notify=True', name)
+                coo = DataCoordinator(
+                    self, cloud_update_factory(mapping, name),
+                    name=name,
+                    update_interval=timedelta(seconds=inter),
+                )
+                lst.append(coo)
+                continue
             notify = chunk.get('notify')
             chunk_services = chunk.get('chunk_services', 0)
             coo = DataCoordinator(
@@ -676,6 +727,8 @@ class Device(CustomConfigHelper):
             lst.append(coo)
             if not self.main_coordinators:
                 self.main_coordinators.append(coo)
+        if lst and not self.main_coordinators:
+            self.log.warning('All properties are covered by cloud chunks; no main coordinator is active')
         self.log.debug('Miot coordinators: %s', [*chunks, all_mapping])
         return lst
 
@@ -907,6 +960,27 @@ class Device(CustomConfigHelper):
             return False
         return self.custom_config_bool('auto_cloud')
 
+    def local_backoff_enabled(self, auto_cloud=None):
+        if auto_cloud is None:
+            auto_cloud = self.auto_cloud
+        return not self.local_only and bool(auto_cloud) and bool(self.cloud)
+
+    @property
+    def local_backoff_active(self):
+        return not self.local_only and self._local_backoff_until > time.monotonic()
+
+    def apply_local_failure_backoff(self, auto_cloud=None):
+        if self._local_fails < LOCAL_FAILS_THRESHOLD or not self.local_backoff_enabled(auto_cloud):
+            self._local_backoff_until = 0
+            return 0
+        exponent = min(self._local_fails - LOCAL_FAILS_THRESHOLD, 10)
+        delay = min(
+            LOCAL_BACKOFF_SECONDS * (2 ** exponent),
+            LOCAL_BACKOFF_MAX_SECONDS,
+        )
+        self._local_backoff_until = time.monotonic() + delay
+        return delay
+
     async def get_parent_device(self):
         if not (pid := self.info.parent_id):
             return None
@@ -976,10 +1050,25 @@ class Device(CustomConfigHelper):
             'mapping': mapping,
         })
 
+        if use_local and self.local_backoff_enabled(auto_cloud) and self.local_backoff_active:
+            remaining = max(0, self._local_backoff_until - time.monotonic())
+            self.log.debug(
+                '%s: Skipping local probe during backoff (%.0fs remaining)',
+                self.name, remaining,
+            )
+            self._local_state = False
+            use_cloud = self.cloud
+            use_local = False
+
         if use_local:
             try:
                 if self.miio2miot:
-                    results = await self.miio2miot.async_get_miot_props(self.local, mapping)
+                    results = await self.miio2miot.async_get_miot_props(
+                        self.local,
+                        mapping,
+                        tries=LOCAL_POLL_TRIES,
+                        timeout=LOCAL_POLL_TIMEOUT,
+                    )
                     if attrs := self.miio2miot.entity_attrs():
                         self.props.update(attrs)
                         self.dispatch(self.decode_attrs(attrs))
@@ -1004,17 +1093,26 @@ class Device(CustomConfigHelper):
                             max_properties=max_properties,
                             did=self.did,
                             mapping=mapp,
+                            tries=LOCAL_POLL_TRIES,
+                            timeout=LOCAL_POLL_TIMEOUT,
                         )
                         results.extend(res)
                 self.available = True
                 self._local_fails = 0
+                self._lan_check_fails = 0
                 self._local_state = True
+                self._local_backoff_until = 0
                 self.miot_results.updater = 'local'
                 results = self.normalize_miot_results(results)
                 self.miot_results.set_results(results, mapping)
             except (DeviceException, OSError) as exc:
+                if isinstance(exc, TimeoutError):
+                    exc = DeviceException(
+                        f'Unable to discover the device {self.info.host}: '
+                        f'local poll timed out after {LOCAL_POLL_TIMEOUT}s'
+                    )
                 self._local_fails += 1
-                if self._local_fails >= 3 and not self.local_only:
+                if self._local_fails >= LOCAL_FAILS_THRESHOLD and not self.local_only:
                     refreshed = False
                     try:
                         refreshed = await self.async_refresh_local_device()
@@ -1025,6 +1123,7 @@ class Device(CustomConfigHelper):
                             refresh_exc,
                         )
                     if refreshed:
+                        self._local_backoff_until = 0
                         return await self.update_miot_status(
                             mapping=mapping,
                             use_local=True,
@@ -1034,7 +1133,13 @@ class Device(CustomConfigHelper):
                             max_properties=max_properties,
                             chunk_services=chunk_services,
                         )
-                local_state = self._local_fails < 3
+                delay = self.apply_local_failure_backoff(auto_cloud)
+                if delay:
+                    self.log.info(
+                        '%s: Local probe backed off for %ss after %s failures',
+                        self.name, delay, self._local_fails,
+                    )
+                local_state = self._local_fails < LOCAL_FAILS_THRESHOLD
                 log = self.log.error
                 if is_offline_exception(exc):
                     log = self.log.warning
@@ -1060,10 +1165,34 @@ class Device(CustomConfigHelper):
                 if results is None:
                     raise MiCloudException('Cloud API returned None response, possible timeout or empty data')
                 if check_lan and self.local:
-                    await self.local.async_info()
-                if self._cloud_state is False:
+                    if self.local_backoff_enabled(auto_cloud) and self.local_backoff_active:
+                        self._lan_check_fails = max(self._lan_check_fails, LOCAL_FAILS_THRESHOLD)
+                    else:
+                        try:
+                            await self.local.async_info(
+                                tries=2,
+                                timeout=LOCAL_POLL_TIMEOUT,
+                            )
+                            self._lan_check_fails = 0
+                        except (DeviceException, OSError) as exc:
+                            if isinstance(exc, TimeoutError):
+                                exc = DeviceException(
+                                    f'Unable to discover the device {self.info.host}: '
+                                    f'LAN check timed out after {LOCAL_POLL_TIMEOUT}s'
+                                )
+                            self._lan_check_fails += 1
+                            fails = self._lan_check_fails
+                            log = (
+                                self.log.info if fails < LOCAL_FAILS_THRESHOLD
+                                else self.log.warning if fails == LOCAL_FAILS_THRESHOLD
+                                else self.log.debug
+                            )
+                            log('%s: LAN check failed %s times: %s', self.name, fails, exc)
+                else:
+                    self._lan_check_fails = 0
+                self.available = self._lan_check_fails < LOCAL_FAILS_THRESHOLD
+                if self._cloud_state is False and self.available:
                     self.log.info('Cloud request succeeded again after %s failures, marking available', self._cloud_fails)
-                self.available = True
                 self._cloud_fails = 0
                 self._cloud_state = True
                 results = self.normalize_miot_results(results)
@@ -1104,6 +1233,38 @@ class Device(CustomConfigHelper):
         self.dispatch_info()
         await self.offline_notify()
         return self.miot_results
+
+    async def update_miot_cloud_chunk(self, mapping, chunk_name=None) -> MiotResults:
+        """Poll an auxiliary chunk through the cloud (``chunk_coordinators`` with ``cloud: True``).
+
+        Its failures stay with the chunk: they neither mark the device unavailable nor touch
+        the local/cloud state of the main polling, and the state updater is left as is.
+        """
+        result = MiotResults()
+        if self._cloud_chunk_fails is None:
+            self._cloud_chunk_fails = {}
+        key = chunk_name or ','.join(mapping)
+        try:
+            results = await self.cloud.async_get_properties_for_mapping(self.did, mapping)
+            if results is None:
+                raise MiCloudException('Cloud API returned None response, possible timeout or empty data')
+        except MiCloudException as exc:
+            fails = self._cloud_chunk_fails.get(key, 0) + 1
+            self._cloud_chunk_fails[key] = fails
+            log = self.log.warning if fails == 3 else self.log.debug
+            log('Cloud chunk %s (%s) failed %s times: %s', key, list(mapping), fails, exc)
+            result.errors = exc
+            return result
+        if self._cloud_chunk_fails.get(key, 0) >= 3:
+            self.log.info('Cloud chunk %s (%s) succeeded again', key, list(mapping))
+        self._cloud_chunk_fails.pop(key, None)
+        results = self.normalize_miot_results(results)
+        result.set_results(results, mapping)
+        result.updater = 'cloud'
+        if results:
+            result.to_attributes(self.props)
+            self.dispatch(self.decode(results))
+        return result
 
     async def offline_notify(self):
         result = self.miot_results
@@ -1184,9 +1345,10 @@ class Device(CustomConfigHelper):
                     results = await self.local.async_get_properties_for_mapping(did=self.did, mapping=mapping)
                     self._local_fails = 0
                     self._local_state = True
+                    self._local_backoff_until = 0
                 except (DeviceException, OSError) as exc:
                     self._local_fails += 1
-                    self._local_state = self._local_fails < 3
+                    self._local_state = self._local_fails < LOCAL_FAILS_THRESHOLD
                     if self.local_only or not self.auto_cloud:
                         raise
                     self.log.warning(
@@ -1568,6 +1730,96 @@ class Device(CustomConfigHelper):
         return attrs
 
     @cached_property
+    def vacuum_map_property(self):
+        """The vacuum's own map_obj_name property, if the spec has one
+        (SIID10 PIID1 on xiaomi.vacuum.ov42gl/H50 Pro) - resolved from the
+        spec rather than a hardcoded model check, so any device sharing the
+        exact same `vacuum_map` service/property is picked up automatically.
+        The AES decrypt algorithm in `core/vacuum_map_codec.py` is only confirmed
+        correct for 3iRobotics-manufactured units though - `update_vacuum_map`
+        double-checks the cloud response before trusting it (see its own
+        comment), so exposing this property alone doesn't guarantee the map
+        will actually decode for a different manufacturer's device.
+
+        Underscore, not dash: `get_service`/`get_property` match literally
+        (see `convert_globs_to_pattern` in core/utils.py, plain
+        `fnmatch.translate` with no dash/underscore normalization) against
+        `MiotService`/`MiotProperty.name`, which are stored underscored -
+        same convention camera.py's own `spec.get_service('vacuum_map')`
+        and vacuum.py's `get_property('restricted_sweep_areas')` etc. use.
+        A dashed query here always returned None, silently disabling this
+        coordinator (and the whole map camera feature) for every user of
+        this model."""
+        if not self.spec:
+            return None
+        srv = self.spec.get_service('vacuum_map')
+        return srv.get_property('map_obj_name') if srv else None
+
+    async def update_vacuum_map(self):
+        """Downloads and decrypts this vacuum's cloud map file (see
+        core/vacuum_map_codec.py for the full pipeline). The decoded JSON is
+        stashed on `self.data['vacuum_map']` - not exposed as a regular
+        property/sensor since it's a large nested structure, not a simple
+        value. camera.py's RobotMapCamera is the reader: it subscribes to
+        this method's coordinator (`self.vacuum_map_coordinator`) instead of
+        polling the cloud itself, so this is the single source of truth for
+        the decoded map - see `init_coordinators` for the `disable_map_camera`
+        gating that also applies here."""
+        from .vacuum_map_codec import decrypt_map_payload, MAP_FILE_URL_API
+
+        prop = self.vacuum_map_property
+        if not prop or not self.local or not self.cloud or not self.did:
+            return self.data.get('vacuum_map')
+        try:
+            results = await self.local.async_get_properties_for_mapping(
+                did=self.did,
+                mapping={'map_obj_name': {'siid': prop.siid, 'piid': prop.iid}},
+            )
+            obj_name = None
+            for item in results or []:
+                if item.get('code') == 0 and item.get('value'):
+                    obj_name = (json.loads(item['value']) or {}).get('obj_name')
+                    break
+            if not obj_name:
+                return self.data.get('vacuum_map')
+
+            result = await self.cloud.async_request_api(MAP_FILE_URL_API, {'obj_name': obj_name}) or {}
+            url = (result.get('result') or {}).get('url')
+            if not url:
+                self.log.debug('%s: vacuum map url missing in response: %s', self.name_model, result)
+                return self.data.get('vacuum_map')
+
+            # The decrypt algorithm was reverse-engineered specifically from
+            # 3iRobotics' own plugin (identifiable by this bucket name
+            # prefix in the signed URL) - refuse to even try decoding a
+            # response that doesn't match, rather than raising a confusing
+            # decrypt error for some other manufacturer's vacuum that
+            # happens to expose the same map-obj-name property.
+            if '3irobotic-' not in url:
+                self.log.warning(
+                    '%s: vacuum map url does not look like a 3iRobotics bucket, skipping decode: %s',
+                    self.name_model, url,
+                )
+                return self.data.get('vacuum_map')
+
+            session = async_get_clientsession(self.hass)
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                raw_bytes = await resp.read()
+            map_data = decrypt_map_payload(raw_bytes, self.model, str(self.did))
+            if map_data != self.data.get('vacuum_map'):
+                # Only replace with a new object when the content actually
+                # changed - camera.py's render cache keys off id(map_data),
+                # so keeping the same reference across identical polls lets
+                # it skip a full Pillow re-render for no reason every 30s.
+                self.data['vacuum_map'] = map_data
+            return self.data['vacuum_map']
+        except Exception as exc:
+            # A transient cloud/network miss shouldn't blank out an
+            # otherwise-good map - keep serving the last successful decode.
+            self.log.debug('%s: update vacuum map failed, keeping last map: %s', self.name_model, exc)
+            return self.data.get('vacuum_map')
+
+    @cached_property
     def custom_miio_properties(self):
         return self.custom_config_list('miio_properties') or []
 
@@ -1655,8 +1907,11 @@ class MiotDevice():
         miio = AsyncMiIO(host, token)
         return MiotDevice(device.hass, miio, device.log)
 
-    async def async_info(self):
-        resp = await self.miio.send('miIO.info', tries=2)
+    async def async_info(self, tries=2, timeout=None):
+        send_kwargs = {}
+        if timeout is not None:
+            send_kwargs['timeout'] = timeout
+        resp = await self.miio.send('miIO.info', tries=tries, **send_kwargs)
         self.handle_response(resp, False)
         info = resp.get('result', {}) if resp else resp
         if not info:
@@ -1671,12 +1926,17 @@ class MiotDevice():
         except KeyError:
             return resp
 
-    async def async_send_chunk(self, method: str, params: list, chunk: int = 0):
+    async def async_send_chunk(self, method: str, params: list, chunk: int = 0, tries=None, timeout=None):
         if not chunk:
             chunk = 15
         results = []
+        send_kwargs = {}
+        if tries is not None:
+            send_kwargs['tries'] = tries
+        if timeout is not None:
+            send_kwargs['timeout'] = timeout
         for i in range(0, len(params), chunk):
-            resp = await self.miio.send(method, params[i : i + chunk])
+            resp = await self.miio.send(method, params[i : i + chunk], **send_kwargs)
             if not results:
                 self.handle_response(resp)
             if not isinstance(resp, dict) or 'result' not in resp:
@@ -1695,20 +1955,31 @@ class MiotDevice():
         if with_empty and not resp:
             raise DeviceException(f'No response from the device {self.host}')
 
-    async def async_get_prop(self, properties, *, max_properties=None, property_getter='get_prop'):
-        return await self.async_get_properties(properties, max_properties=max_properties, property_getter=property_getter)
+    async def async_get_prop(self, properties, *, max_properties=None, property_getter='get_prop', tries=None, timeout=None):
+        return await self.async_get_properties(
+            properties,
+            max_properties=max_properties,
+            property_getter=property_getter,
+            tries=tries,
+            timeout=timeout,
+        )
 
-    async def async_get_properties(self, properties, *, max_properties=None, property_getter='get_properties'):
-        return await self.async_send_chunk(property_getter, properties, max_properties)
+    async def async_get_properties(self, properties, *, max_properties=None, property_getter='get_properties', tries=None, timeout=None):
+        return await self.async_send_chunk(property_getter, properties, max_properties, tries=tries, timeout=timeout)
 
-    async def async_get_properties_for_mapping(self, *, max_properties=None, did=None, mapping=None):
+    async def async_get_properties_for_mapping(self, *, max_properties=None, did=None, mapping=None, tries=None, timeout=None):
         if mapping is None:
             return None
         properties = [
             {'did': f'prop.{v["siid"]}.{v["piid"]}' if did is None else str(did), **v}
             for k, v in mapping.items()
         ]
-        return await self.async_get_properties(properties, max_properties=max_properties)
+        return await self.async_get_properties(
+            properties,
+            max_properties=max_properties,
+            tries=tries,
+            timeout=timeout,
+        )
 
     def get_max_properties(self, mapping):
         idx = len(mapping)

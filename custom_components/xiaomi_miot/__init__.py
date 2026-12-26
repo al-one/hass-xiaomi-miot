@@ -1,11 +1,14 @@
 """Support for Xiaomi Miot."""
 import logging
 import asyncio
+import copy
 import json
 import os
 import re
 import traceback
 from datetime import timedelta
+import aiohttp
+import requests
 import voluptuous as vol
 
 from homeassistant import (
@@ -26,6 +29,7 @@ from homeassistant.const import (
 )
 from homeassistant.helpers.entity import ToggleEntity, EntityCategory
 from homeassistant.config_entries import ConfigEntry, ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers.entity_component import EntityComponent
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.helpers.reload import async_integration_yaml_config
@@ -187,18 +191,16 @@ async def async_setup(hass, hass_config: dict):
     config = hass_config.get(DOMAIN) or {}
     await async_reload_integration_config(hass, config)
 
-    def extend_miot_specs():
+    def load_extend_miot_specs():
         with open(os.path.dirname(__file__) + '/core/miot_specs_extend.json') as file:
             try:
-                models = json.load(file) or {}
+                return json.load(file) or {}
             except ValueError as exc:
-                models = {}
                 _LOGGER.exception('Error parsing miot_specs_extend.json: %s', exc)
-            for m, specs in models.items():
-                DEVICE_CUSTOMIZES.setdefault(m, {})
-                DEVICE_CUSTOMIZES[m]['extend_miot_specs'] = specs
+                return {}
 
-    await hass.async_add_executor_job(extend_miot_specs)
+    hass.data[DOMAIN]['extend_miot_specs'] = await hass.async_add_executor_job(load_extend_miot_specs)
+    rebuild_device_customizes(hass)
 
     component = EntityComponent(_LOGGER, DOMAIN, hass, SCAN_INTERVAL)
     hass.data[DOMAIN]['component'] = component
@@ -240,11 +242,19 @@ async def _setup_attempt_cleanup(hass, entry_id, hass_entry):
         HassEntry.ALL.pop(entry_id, None)
 
 
+def _is_customizes_entry(config_entry: config_entries.ConfigEntry) -> bool:
+    return (
+        getattr(config_entry, 'unique_id', None) == f'{DOMAIN}-customizes'
+        or 'customizing_entity' in config_entry.data
+        or 'customizing_device' in config_entry.data
+    )
+
+
 async def async_setup_entry(hass: hass_core.HomeAssistant, config_entry: config_entries.ConfigEntry):
     hass.data.setdefault(DOMAIN, {})
     entry_id = config_entry.entry_id
 
-    if config_entry.data.get('customizing_entity') or config_entry.data.get('customizing_device'):
+    if _is_customizes_entry(config_entry):
         await async_setup_customizes(hass, config_entry)
     elif config_entry.data.get(CONF_USERNAME):
         await async_setup_xiaomi_cloud(hass, config_entry)
@@ -271,6 +281,38 @@ async def async_setup_entry(hass: hass_core.HomeAssistant, config_entry: config_
     return True
 
 
+# Transient connectivity problems (DNS failure, timeout, connection refused...)
+# while talking to the Xiaomi cloud: HA must retry the setup instead of
+# leaving the config entry in a permanent setup-error state.
+NETWORK_ERRORS = (
+    aiohttp.ClientError,
+    asyncio.TimeoutError,
+    requests.exceptions.RequestException,
+    OSError,
+)
+
+
+_LOCAL_FS_ERRORS = (
+    FileNotFoundError,
+    PermissionError,
+    IsADirectoryError,
+    NotADirectoryError,
+    FileExistsError,
+)
+
+
+def _is_network_error(exc: BaseException) -> bool:
+    """Return True if exc or its __cause__ chain is a transient network error."""
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        if isinstance(cur, NETWORK_ERRORS) and not isinstance(cur, _LOCAL_FS_ERRORS):
+            return True
+        seen.add(id(cur))
+        cur = cur.__cause__
+    return False
+
+
 async def async_setup_xiaomi_cloud(hass: hass_core.HomeAssistant, config_entry: config_entries.ConfigEntry):
     entry_id = config_entry.entry_id
     hass_entry = HassEntry.init(hass, config_entry)
@@ -287,25 +329,29 @@ async def async_setup_xiaomi_cloud(hass: hass_core.HomeAssistant, config_entry: 
     except (MiCloudVerificationError, MiCloudStsUnauthorized) as exc:
         raise ConfigEntryAuthFailed('Xiaomi authentication failed for this account') from exc
     except Exception as exc:
+        if _is_network_error(exc):
+            raise ConfigEntryNotReady(f'Xiaomi cloud unreachable: {exc}') from exc
         _LOGGER.error('Setup xiaomi cloud for entry: %s failed: %s', entry_id, exc)
         return False
     if not isinstance(cloud, MiotCloud):
         return False
     try:
-        ok = await cloud.async_check_auth(notify=False)
+        ok = await cloud.async_check_auth(notify=False, raise_timeout=True)
     except (MiCloudAuthenticationError, MiCloudNeedVerify):
         raise ConfigEntryAuthFailed('Xiaomi authentication failed for this account')
-    except MiCloudException:
-        return False
-    except Exception:
+    except Exception as exc:
+        if _is_network_error(exc):
+            raise ConfigEntryNotReady(f'Xiaomi cloud unreachable: {exc}') from exc
         return False
     if not ok:
         raise ConfigEntryAuthFailed('Xiaomi authentication failed for this account')
     config[CONF_XIAOMI_CLOUD] = cloud
     try:
-        hass_entry.cloud_devices = await hass_entry.get_cloud_devices()
+        hass_entry.cloud_devices = await hass_entry.get_cloud_devices(raise_timeout=True)
         devices = hass_entry.cloud_devices or {}
-    except (MiCloudException, MiCloudAccessDenied) as exc:
+    except (MiCloudException, MiCloudAccessDenied, *NETWORK_ERRORS) as exc:
+        if _is_network_error(exc):
+            raise ConfigEntryNotReady(f'Xiaomi cloud unreachable: {exc}') from exc
         _LOGGER.error('Setup xiaomi cloud for user: %s failed: %s', username, exc)
         return False
     if not devices:
@@ -344,16 +390,39 @@ async def async_setup_xiaomi_cloud(hass: hass_core.HomeAssistant, config_entry: 
     return True
 
 
+def rebuild_device_customizes(hass: hass_core.HomeAssistant):
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    rebuilt = {k: copy.deepcopy(v) for k, v in BUILTIN_DEVICE_CUSTOMIZES.items()}
+
+    for m, specs in (domain_data.get('extend_miot_specs') or {}).items():
+        rebuilt.setdefault(m, {})
+        rebuilt[m]['extend_miot_specs'] = copy.deepcopy(specs)
+
+    dcs = (domain_data.get('config') or {}).get('device_customizes')
+    if dcs and isinstance(dcs, dict):
+        for m, cus in dcs.items():
+            if not isinstance(cus, dict):
+                continue
+            rebuilt.setdefault(m, {})
+            rebuilt[m].update(copy.deepcopy(cus))
+
+    ui_dcs = domain_data.get('ui_device_customizes')
+    if ui_dcs and isinstance(ui_dcs, dict):
+        for m, cus in ui_dcs.items():
+            if not isinstance(cus, dict):
+                continue
+            rebuilt.setdefault(m, {})
+            rebuilt[m].update(copy.deepcopy(cus))
+
+    DEVICE_CUSTOMIZES.clear()
+    DEVICE_CUSTOMIZES.update(rebuilt)
+
+
 async def async_setup_customizes(hass: hass_core.HomeAssistant, config_entry: config_entries.ConfigEntry):
     entry_data = {**config_entry.data, **config_entry.options}
-    if cus := entry_data.get('customizing_entity'):
-        hass.data[DOMAIN][DATA_CUSTOMIZE] = cus
-    if cus := entry_data.get('customizing_device'):
-        for m, cfg in cus.items():
-            if not isinstance(cfg, dict):
-                continue
-            DEVICE_CUSTOMIZES.setdefault(m, {})
-            DEVICE_CUSTOMIZES[m].update(cfg)
+    hass.data[DOMAIN][DATA_CUSTOMIZE] = copy.deepcopy(entry_data.get('customizing_entity') or {})
+    hass.data[DOMAIN]['ui_device_customizes'] = copy.deepcopy(entry_data.get('customizing_device') or {})
+    rebuild_device_customizes(hass)
     if entry_data:
         _LOGGER.info('Customizing via config flow: %s', entry_data)
 
@@ -392,6 +461,8 @@ def init_integration_data(hass):
     hass.data[DOMAIN].setdefault('miot_specs', {})
     hass.data[DOMAIN].setdefault('add_entities', {})
     hass.data[DOMAIN].setdefault('sub_entities', {})
+    hass.data[DOMAIN].setdefault('extend_miot_specs', {})
+    hass.data[DOMAIN].setdefault('ui_device_customizes', {})
 
 
 def bind_services_to_entries(hass, services):
@@ -463,13 +534,7 @@ async def async_reload_integration_config(hass, config):
     if dic and isinstance(dic, dict):
         TRANSLATION_LANGUAGES.update(dic)
 
-    dcs = config.get('device_customizes')
-    if dcs and isinstance(dcs, dict):
-        for m, cus in dcs.items():
-            if not isinstance(cus, dict):
-                continue
-            DEVICE_CUSTOMIZES.setdefault(m, {})
-            DEVICE_CUSTOMIZES[m].update(cus)
+    rebuild_device_customizes(hass)
     return config
 
 

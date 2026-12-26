@@ -188,7 +188,7 @@ class HassEntry:
             return
         await start_reauth(self.hass, data={'sid': sid.value})
 
-    async def get_cloud_devices(self, renew=False):
+    async def get_cloud_devices(self, renew=False, raise_timeout: bool = False):
         now = self.hass.loop.time()
         if isinstance(self.cloud_devices, dict) and (
             not renew
@@ -206,8 +206,9 @@ class HassEntry:
             if not cloud:
                 return self.cloud_devices or {}
             config = self.get_config()
+            kwargs = {'raise_timeout': True} if raise_timeout else {}
             devices = await cloud.async_get_devices_by_key(
-                'did', renew=renew, filters=config,
+                'did', renew=renew, filters=config, **kwargs,
             ) or {}
             self._cloud_devices_updated = now
             if devices:
