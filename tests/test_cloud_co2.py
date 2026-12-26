@@ -40,7 +40,7 @@ def test_order_duplicates_conflicts_and_future_boundary():
     expected = {'value': 1218, 'timestamp': 1000}
     assert latest_cloud_property(records, 1000, [400, 5000, 100]) == expected
     assert latest_cloud_property(records[::-1], 1000, [400, 5000, 100]) == expected
-    records.append(record(1200, 1000))
+    records.extend([record(1200, 1000), record(1218, 1000)])
     assert latest_cloud_property(records, 1000, [400, 5000, 100]) == {'value': 1177, 'timestamp': 900}
     assert latest_cloud_property([record(timestamp=1060)], 1000, [400, 5000, 100])['timestamp'] == 1060
 
@@ -89,6 +89,15 @@ async def test_duplicates_older_and_same_time_conflict(co2_device):
         await update(device, records)
     device.dispatch.assert_not_called()
     assert device.props['environment.co2_density'] == 1218
+
+
+async def test_error_envelope_cannot_refresh_an_observation(co2_device):
+    timestamp = int(dt.now().timestamp())
+    co2_device.cloud.async_get_user_device_data.return_value = {
+        'code': 0, 'error': 'unavailable', 'result': [record(timestamp=timestamp)],
+    }
+    await co2_device.update_miio_cloud_records()
+    assert 'environment.co2_density' not in co2_device.props
 
 
 @pytest.mark.parametrize('response', [None, {}, {'code': 1, 'result': [record()]}, {'code': False, 'result': [record()]},
@@ -178,11 +187,11 @@ async def test_unmapped_cloud_records_keep_existing_behavior(co2_device):
     assert 'raw' not in device.cloud.async_get_user_device_data.call_args.kwargs
 
 
-@pytest.mark.parametrize('offset,expected', [(-1, 1101), (0, 1101), (1, 1218)])
-async def test_restore_uses_newest_observation(hass, co2_device, offset, expected):
+@pytest.mark.parametrize('offset,expected', [(-1, 1101), (0, 1101), (1, 1218), (901, 1218)])
+async def test_restore_uses_newest_observation(hass, co2_device, freezer, offset, expected):
     device = co2_device
     sensor = make_sensor(device)
-    timestamp = int(dt.now().timestamp())
+    timestamp = int(dt.now().timestamp()) - max(offset, 0)
     await update(device, [record(1101, timestamp)])
     mock_restore_cache_with_extra_data(hass, [(State(sensor.entity_id, '1218'), {
         sensor.attr: 1218,
@@ -196,11 +205,16 @@ async def test_restore_uses_newest_observation(hass, co2_device, offset, expecte
     assert hass.states.get(sensor.entity_id).state == str(expected)
     assert device.props[sensor.conv.attr] == expected
     assert sensor.get_state()['source_timestamp'] == timestamp + max(offset, 0)
+    # A stale startup poll must not mask the later expiry of a fresher restore.
+    freezer.tick(901)
+    await update(device)
+    await hass.async_block_till_done()
+    assert hass.states.get(sensor.entity_id).state == 'unavailable'
     await component.async_remove_entity(sensor.entity_id)
 
 
 @pytest.mark.parametrize('age', [0, 901])
-async def test_restored_offline_device_recovers_without_co2_update(hass, co2_device, age):
+async def test_restored_offline_device_recovers_without_co2_update(hass, co2_device, freezer, age):
     device = co2_device
     device.available = False
     sensor = make_sensor(device)
@@ -219,6 +233,10 @@ async def test_restored_offline_device_recovers_without_co2_update(hass, co2_dev
     device.dispatch(device.decode_attrs({'environment.temperature': 24}))
     await hass.async_block_till_done()
     assert hass.states.get(sensor.entity_id).state == ('1218' if age == 0 else 'unavailable')
+    freezer.tick(901)
+    await update(device)
+    await hass.async_block_till_done()
+    assert hass.states.get(sensor.entity_id).state == 'unavailable'
     assert sensor.get_state()['source_timestamp'] == timestamp
     await component.async_remove_entity(sensor.entity_id)
 
@@ -246,6 +264,7 @@ async def test_inflight_record_is_ignored_after_device_unload(hass, co2_device):
 
     device.cloud.async_get_user_device_data.side_effect = response
     device.dispatch = Mock()
+    device.miio_cloud_records.append('prop.other:1')
     coordinator = DataCoordinator(device, device.update_miio_cloud_records)
     device.coordinators.append(coordinator)
     task = hass.async_create_task(coordinator.async_refresh())
@@ -256,6 +275,7 @@ async def test_inflight_record_is_ignored_after_device_unload(hass, co2_device):
         release.set()
         await task
     assert coordinator.last_exception is None
+    device.cloud.async_get_user_device_data.assert_awaited_once()
     assert device.spec is None
     assert 'environment.co2_density' not in device.props
     device.dispatch.assert_not_called()

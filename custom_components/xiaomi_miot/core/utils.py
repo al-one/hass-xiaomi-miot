@@ -27,18 +27,26 @@ POWER_COST_PATTERN = re.compile(
 )
 
 
+def cloud_property_observation(value, timestamp, now, value_range):
+    """Validate an integer observation from the cloud or HA restore data."""
+    if (type(timestamp) is not int or not 0 < timestamp <= now + 60
+            or type(value) is not int or not value_range or len(value_range) < 2
+            or not value_range[0] <= value <= value_range[1]):
+        return None
+    return {'value': value, 'timestamp': timestamp}
+
+
+def cloud_property_fresh(observation, now, max_age):
+    return bool(observation) and -60 <= now - observation['timestamp'] <= max_age
+
+
 def latest_cloud_property(records, now, value_range):
     """Select an unambiguous integer observation, independent of record order."""
     if not isinstance(records, list):
         return None
     observations = {}
-    conflicts = set()
     for record in records:
         if not isinstance(record, dict):
-            continue
-        timestamp = record.get('time')
-        if (type(timestamp) is not int or timestamp <= 0
-                or timestamp > now + 60):
             continue
         try:
             values = json.loads(record.get('value'))
@@ -46,18 +54,15 @@ def latest_cloud_property(records, now, value_range):
             continue
         if not isinstance(values, list) or len(values) != 1:
             continue
-        value = values[0]
-        if (type(value) is not int or not value_range[0] <= value <= value_range[1]):
+        timestamp = record.get('time')
+        observation = cloud_property_observation(values[0], timestamp, now, value_range)
+        if not observation:
             continue
-        if timestamp in observations and observations[timestamp] != value:
-            conflicts.add(timestamp)
-        observations[timestamp] = value
-    for timestamp in conflicts:
-        observations.pop(timestamp, None)
-    if not observations:
-        return None
-    timestamp = max(observations)
-    return {'value': observations[timestamp], 'timestamp': timestamp}
+        # Once conflicting, a timestamp stays ambiguous even on a third sample.
+        if observations.setdefault(timestamp, observation) != observation:
+            observations[timestamp] = None
+    return max((obs for obs in observations.values() if obs),
+               key=lambda obs: obs['timestamp'], default=None)
 
 
 def parse_power_cost_records(records: list) -> list:
