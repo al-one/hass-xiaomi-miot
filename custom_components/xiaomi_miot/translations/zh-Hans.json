@@ -141,7 +141,7 @@
                     "trans_options": "翻译属性值描述",
                     "disable_message": "禁用米家APP通知消息实体",
                     "disable_scene_history": "禁用米家场景历史实体",
-                    "disable_manual_scenes": "禁用米家场景手动控制"
+                    "disable_manual_scenes": "禁用米家手动场景按钮"
                 }
             },
             "cloud_filter": {
@@ -192,7 +192,7 @@
     },
     "exceptions": {
         "scene_unavailable": {
-            "message": "此场景没有可用的执行通道。"
+            "message": "此手动场景暂不可用。"
         },
         "scene_busy": {
             "message": "此场景正在执行，请勿重复触发。"
@@ -206,7 +206,7 @@
     },
     "device": {
         "manual_scenes": {
-            "name": "米家场景手动控制"
+            "name": "米家手动场景"
         }
     },
     "entity": {

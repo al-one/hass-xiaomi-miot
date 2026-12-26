@@ -82,6 +82,7 @@ async def test_manual_scene_auth_refresh_retries_only_a_rejected_request(authori
 
 @pytest.mark.parametrize('response', [
     {'message': 'auth err'}, {'code': 3, 'result': True}, {'code': -1, 'message': None},
+    {'code': 3, 'error': 'ambiguous'}, {'code': 2.0}, {'code': 2, 'result': False},
 ])
 async def test_ambiguous_auth_response_never_replays_scene(response):
     cloud = MiotCloud.__new__(MiotCloud)
@@ -127,11 +128,14 @@ async def test_manual_scene_buttons_share_one_device(scenes):
     assert first.device_info['identifiers'] == second.device_info['identifiers'] == {
         (DOMAIN, f'{cloud.unique_id}-manual-scenes'),
     }
+    assert first.icon == 'mdi:cloud-outline'
     cloud._async_request_manual_scene_api.return_value = True
     await first.async_press()
     cloud._async_request_manual_scene_api.assert_awaited_with('NewRunScene', {
         'home_id': '1', 'owner_uid': '1000', 'scene_id': '11', 'scene_type': 2,
     })
+    manager.cloud_status(False)
+    assert not first.available and first.icon == 'mdi:cloud-off-outline'
 
 
 def test_manual_scene_button_names_disambiguate_homes():
@@ -297,26 +301,68 @@ async def test_confirmed_empty_home_snapshot_is_valid_and_needs_no_device_poll()
     cloud.async_request_api.assert_awaited_once()
 
 
+async def test_home_timeout_propagates_without_notifying_another_session(hass):
+    cloud = MiotCloud(hass, 'demo', 'synthetic', 'cn')
+    cloud.service_token = 'synthetic'
+    manager = SimpleNamespace(cloud=object(), cloud_status=Mock())
+    cloud.hass_entry = SimpleNamespace(manual_scenes=manager)
+    cloud.async_request_rc4_api = AsyncMock(side_effect=TimeoutError())
+    with pytest.raises(TimeoutError):
+        await cloud.get_home_devices(raise_timeout=True)
+    manager.cloud_status.assert_not_called()
+    manager.cloud = cloud
+    with pytest.raises(MiCloudException):
+        await cloud.async_get_manual_scene_homes()
+    manager.cloud_status.assert_called_once_with(False)
+
+
 async def test_passive_status_recovery_uses_valid_existing_traffic(hass):
     cloud = MiotCloud(hass, 'demo', 'synthetic', 'cn')
     cloud.service_token = 'synthetic'
-    manager = SimpleNamespace(cloud_status=Mock())
+    manager = SimpleNamespace(cloud=cloud, cloud_status=Mock())
     cloud.hass_entry = SimpleNamespace(manual_scenes=manager)
-    cloud.async_request_rc4_api = AsyncMock(side_effect=[TimeoutError(), '{"code":0,"result":[]}'])
+    cloud.async_request_rc4_api = AsyncMock(side_effect=[
+        TimeoutError(), '{"code":0,"error":"failed"}', '{"code":0,"result":[]}',
+    ])
     assert await cloud.async_request_api('synthetic/read', {}, debug=False) is None
+    await cloud.async_request_api('synthetic/read', {}, debug=False)
+    manager.cloud_status.assert_called_once_with(False)
     await cloud.async_request_api('synthetic/read', {}, debug=False)
     assert [call.args for call in manager.cloud_status.call_args_list] == [(False,), (True,)]
 
 
-async def test_one_home_timeout_is_not_an_account_outage(hass):
+@pytest.mark.parametrize('marker', ['error', 'invalid', 'message'])
+async def test_scene_reply_uses_envelope_not_embedded_words(hass, monkeypatch, caplog, marker):
     cloud = MiotCloud(hass, 'demo', 'synthetic', 'cn')
     cloud.service_token = 'synthetic'
-    manager = SimpleNamespace(cloud_status=Mock())
+    payload = f'opaque{marker}sample'
+    response = SimpleNamespace(status=200, text=AsyncMock(return_value=payload))
+    post = AsyncMock(return_value=response)
+    cloud.api_session = Mock(return_value=SimpleNamespace(post=post))
+    cloud.rc4_params = Mock(return_value={'_nonce': 'synthetic'})
+    cloud.signed_nonce = Mock(return_value='synthetic')
+    decode = Mock(return_value=b'{"code":0,"result":[]}')
+    monkeypatch.setattr(MiotCloud, 'decrypt_data', decode)
+    home = {'home_id': '1', 'owner_uid': '1000'}
+    assert await cloud.async_get_manual_scene_home(home) == []
+    response.text.return_value = '  {"code":0,"result":[]}'
+    assert await cloud.async_get_manual_scene_home(home) == []
+    decode.assert_called_once_with('synthetic', payload)
+    assert post.await_count == 2
+    assert payload not in caplog.text
+
+
+async def test_one_home_timeout_is_not_an_account_outage(hass, caplog):
+    cloud = MiotCloud(hass, 'demo', 'synthetic', 'cn')
+    cloud.service_token = 'synthetic'
+    manager = SimpleNamespace(cloud=cloud, cloud_status=Mock())
     cloud.hass_entry = SimpleNamespace(manual_scenes=manager)
     cloud.async_request_rc4_api = AsyncMock(side_effect=TimeoutError())
+    cloud.attrs['timeouts'] = 5
     with pytest.raises(MiCloudException):
         await cloud.async_get_manual_scene_home({'home_id': '1', 'owner_uid': '1000'})
     manager.cloud_status.assert_not_called()
+    assert 'owner_uid' not in caplog.text
 
 
 async def test_scene_cancellation_is_not_swallowed_or_retried(hass):

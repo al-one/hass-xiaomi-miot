@@ -1,29 +1,35 @@
-"""Account-scoped scene metadata, refresh ownership and single dispatch.
-
-Use the existing Miot cloud session. Cached metadata is not execution evidence
-for a gateway, and an unsuccessful read is not an authoritative empty home.
-"""
+"""Manage manual scenes for one Xiaomi cloud account."""
 
 import asyncio
 from collections import Counter
 import logging
+
 from aiohttp import ClientError
 
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN
-from .xiaomi_cloud import MiCloudException, manual_scene_id, normalize_manual_scene
+from .xiaomi_cloud import MiCloudException, manual_scene_id
 
 _LOGGER = logging.getLogger(__name__)
 REFRESH_INTERVAL = 600
 HOME_READ_CONCURRENCY = 3
+SCENE_REQUEST_ERRORS = (MiCloudException, ClientError, OSError, ValueError)
 
 
 def scene_key(scene):
     return scene['home_id'], scene['scene_id']
+
+
+def _home_scope(home_id, owner_uid, name):
+    return {
+        'home_id': manual_scene_id(home_id),
+        'owner_uid': manual_scene_id(owner_uid),
+        'home_name': name.strip() if isinstance(name, str) else '',
+    }
 
 
 def manual_scene_button_names(scenes):
@@ -83,7 +89,7 @@ class ManualScenes:
         return self._names.get(key)
 
     def route(self, key):
-        """A channel to attempt, not proof of cloud or physical completion."""
+        """Return the available route, not a guarantee of execution."""
         return 'cloud' if self.enabled and key in self._scenes and self._cloud_available else None
 
     def notify(self):
@@ -119,9 +125,17 @@ class ManualScenes:
             raise MiCloudException('Xiaomi manual scene list is invalid')
         scenes = {}
         for record in records:
-            scene = normalize_manual_scene(
-                record, home['home_id'], home['owner_uid'], home['home_name'],
-            )
+            if not isinstance(record, dict):
+                raise MiCloudException('Xiaomi manual scene record is invalid')
+            name = record.get('scene_name')
+            if not isinstance(name, str) or not name.strip():
+                raise MiCloudException('Xiaomi manual scene name is invalid')
+            for field in ('home_id', 'owner_uid'):
+                if field in record and manual_scene_id(record[field]) != home[field]:
+                    raise MiCloudException('Xiaomi manual scene scope does not match')
+            scene = {**home, 'scene_id': manual_scene_id(record.get('scene_id')), 'scene_name': name}
+            if record.get('room_id') is not None:
+                scene['room_id'] = manual_scene_id(record['room_id'])
             key = scene_key(scene)
             if key in scenes and scenes[key] != scene:
                 raise MiCloudException('Xiaomi manual scene list has conflicting records')
@@ -156,13 +170,10 @@ class ManualScenes:
         conflicts = set()
         for home in homes:
             try:
-                home_id = manual_scene_id(home['home_id'])
+                scoped = _home_scope(home['home_id'], home['owner_uid'], home.get('home_name'))
+                home_id = scoped['home_id']
                 if not self._selected(home_id):
                     continue
-                scoped = {
-                    'home_id': home_id, 'owner_uid': manual_scene_id(home['owner_uid']),
-                    'home_name': home.get('home_name') if isinstance(home.get('home_name'), str) else '',
-                }
                 records = self._parse_scenes(scoped, home['scenes'])
             except (KeyError, TypeError, MiCloudException):
                 continue
@@ -174,7 +185,6 @@ class ManualScenes:
             del self._homes[home_id], by_home[home_id]
         self._set_scenes({key: scene for records in by_home.values() for key, scene in records.items()})
         self._cache_dirty = len(by_home) != len(homes)
-
 
     def request_refresh(self):
         if not self.enabled or not self._loaded:
@@ -192,7 +202,7 @@ class ManualScenes:
     async def _refresh(self):
         try:
             await self._refresh_homes()
-        except (MiCloudException, ClientError, OSError, TimeoutError, ValueError):
+        except SCENE_REQUEST_ERRORS:
             _LOGGER.debug('Manual scene metadata refresh unavailable')
         finally:
             self._task = None
@@ -210,10 +220,8 @@ class ManualScenes:
         # Validate the complete home snapshot before removing any old home.
         selected = {}
         for home in homes:
-            home_id = manual_scene_id(home.get('id'))
-            item = {'home_id': home_id,
-                    'owner_uid': manual_scene_id(home.get('uid', self.cloud.user_id)),
-                    'home_name': home.get('name') if isinstance(home.get('name'), str) else ''}
+            item = _home_scope(home.get('id'), home.get('uid', self.cloud.user_id), home.get('name'))
+            home_id = item['home_id']
             if home_id in selected and selected[home_id] != item:
                 raise MiCloudException('Conflicting Xiaomi scene home identities')
             if self._selected(home_id):
@@ -241,7 +249,7 @@ class ManualScenes:
                 try:
                     records = await self.cloud.async_get_manual_scene_home(home)
                     by_home[home_id] = self._parse_scenes(home, records)
-                except (MiCloudException, ClientError, OSError, TimeoutError, ValueError):
+                except SCENE_REQUEST_ERRORS:
                     incomplete = True
                     _LOGGER.debug('Manual scene home refresh unavailable; retaining scoped metadata')
 
@@ -283,7 +291,7 @@ class ManualScenes:
         try:
             if await self.async_execute(scene) is not True:
                 raise scene_error('scene_failed')
-        except (MiCloudException, ClientError, OSError, TimeoutError, ValueError) as exc:
+        except SCENE_REQUEST_ERRORS as exc:
             raise scene_error('scene_result_unknown') from exc
         finally:
             self._executions.pop(key, None)

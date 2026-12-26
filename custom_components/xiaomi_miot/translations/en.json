@@ -198,7 +198,7 @@
                     "trans_options": "Translation property value description",
                     "disable_message": "Disable Mihome notification sensor",
                     "disable_scene_history": "Disable Mihome scene history sensor",
-                    "disable_manual_scenes": "Disable Xiaomi Home manual scene controls"
+                    "disable_manual_scenes": "Disable Xiaomi Home manual scene buttons"
                 }
             },
             "cloud_filter": {
@@ -249,7 +249,7 @@
     },
     "exceptions": {
         "scene_unavailable": {
-            "message": "This scene has no available execution channel."
+            "message": "This manual scene is unavailable."
         },
         "scene_busy": {
             "message": "This scene is already being activated."
@@ -263,7 +263,7 @@
     },
     "device": {
         "manual_scenes": {
-            "name": "Xiaomi Home Scenes Manual Controls"
+            "name": "Xiaomi Home manual scenes"
         }
     },
     "entity": {

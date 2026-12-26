@@ -184,9 +184,7 @@ class ManualSceneButton(BaseEntity):
 
     @property
     def icon(self):
-        return {'cloud': 'mdi:cloud-outline', 'local': 'mdi:hub-outline'}.get(
-            self.manager.route(self._scene_key), 'mdi:cloud-off-outline',
-        )
+        return 'mdi:cloud-outline' if self.available else 'mdi:cloud-off-outline'
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()

@@ -131,7 +131,7 @@
                     "trans_options": "翻譯屬性值描述",
                     "disable_message": "停用米家 APP 通知訊息實體",
                     "disable_scene_history": "停用米家場景歷史實體",
-                    "disable_manual_scenes": "停用米家場景手動控制"
+                    "disable_manual_scenes": "停用米家手動場景按鈕"
                 }
             },
             "cloud_filter": {
@@ -178,7 +178,7 @@
     },
     "exceptions": {
         "scene_unavailable": {
-            "message": "此場景沒有可用的執行通道。"
+            "message": "此手動場景暫時無法使用。"
         },
         "scene_busy": {
             "message": "此場景正在執行，請勿重複觸發。"
@@ -192,7 +192,7 @@
     },
     "device": {
         "manual_scenes": {
-            "name": "米家場景手動控制"
+            "name": "米家手動場景"
         }
     },
     "entity": {

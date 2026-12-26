@@ -65,30 +65,17 @@ UA = "Android-7.1.1-1.0.0-ONEPLUS A3010-136-%s APP/xiaomi.smarthome APPV/62830"
 MANUAL_SCENE_API = 'appgateway/miot/appsceneservice/AppSceneService'
 
 
+def _cloud_response_ok(response):
+    """Check the cloud envelope, not MIoT property or action result codes."""
+    return (isinstance(response, dict) and 'error' not in response
+            and type(response.get('code')) is int and response['code'] == 0)
+
+
 def manual_scene_id(value):
     """Keep the original API identifier; bool and container values are not IDs."""
     if type(value) not in (str, int) or not str(value).strip():
         raise MiCloudException('Xiaomi manual scene identifier is invalid')
     return str(value)
-
-
-def normalize_manual_scene(scene, home_id, owner_uid, home_name=''):
-    """Validate scope before attaching the requesting home's metadata."""
-    if not isinstance(scene, dict):
-        raise MiCloudException('Xiaomi manual scene record is invalid')
-    scene_id = manual_scene_id(scene.get('scene_id'))
-    name = scene.get('scene_name')
-    if not isinstance(name, str) or not name.strip():
-        raise MiCloudException('Xiaomi manual scene name is invalid')
-    for field, expected in (('home_id', home_id), ('owner_uid', owner_uid)):
-        if field in scene and manual_scene_id(scene[field]) != expected:
-            raise MiCloudException('Xiaomi manual scene scope does not match')
-    result = {'scene_id': scene_id, 'scene_name': name,
-              'home_id': home_id, 'owner_uid': owner_uid,
-              'home_name': home_name if isinstance(home_name, str) else ''}
-    if scene.get('room_id') is not None:
-        result['room_id'] = manual_scene_id(scene['room_id'])
-    return result
 
 
 class MiotCloud(micloud.MiCloud):
@@ -371,6 +358,7 @@ class MiotCloud(micloud.MiCloud):
             params['data'] = self.json_encode(data)
         raise_timeout = kwargs.pop('raise_timeout', None)
         raw = kwargs.pop('raw', self.sid != 'xiaomiio')
+        scene_request = api.startswith(MANUAL_SCENE_API + '/')
         rsp = err = None
         try:
             if raw:
@@ -384,22 +372,21 @@ class MiotCloud(micloud.MiCloud):
                     partial(self.request, self.get_api_url(api), params, **kwargs)
                 )
             rdt = json.loads(rsp)
-            if debug:
+            if debug and not scene_request:
                 _LOGGER.debug(
                     'Request miot api: %s %s result: %s',
                     api, data, rsp,
                 )
             self.attrs['timeouts'] = 0
-        except asyncio.TimeoutError as exc:
+        except asyncio.TimeoutError:
             self._manual_scene_cloud_status(api, False)
             if raise_timeout:
-                raise exc
-            self.attrs.setdefault('timeouts', 0)
-            self.attrs['timeouts'] += 1
-            if 5 < self.attrs['timeouts'] <= 10:
-                _LOGGER.error('Request xiaomi api: %s %s timeout, exception: %s', api, data or {}, exc)
-            elif self.attrs['timeouts'] <= 5:
-                _LOGGER.warning('Request xiaomi api: %s timeout (%s times)', api, self.attrs['timeouts'])
+                raise
+            count = self.attrs.get('timeouts', 0) + 1
+            self.attrs['timeouts'] = count
+            if count <= 10:
+                log = _LOGGER.warning if count <= 5 else _LOGGER.error
+                log('Request xiaomi api: %s timeout (%s times)', api, count)
             return None
         except (aiohttp.ClientConnectionError, requests.exceptions.ConnectionError,
                 requests.exceptions.Timeout):
@@ -409,7 +396,6 @@ class MiotCloud(micloud.MiCloud):
             rdt = None
             err = exc
         code = rdt.get('code') if isinstance(rdt, dict) else None
-        scene_request = api.startswith(MANUAL_SCENE_API + '/')
         if code == 3:
             self._logout()
             if scene_request:
@@ -418,11 +404,11 @@ class MiotCloud(micloud.MiCloud):
                 _LOGGER.warning('Unauthorized while request to %s, response: %s, logged out.', api, rsp)
         elif code or not rdt:
             if scene_request:
-                _LOGGER.debug('Xiaomi manual scene response unavailable, code=%s', code)
+                _LOGGER.debug('Xiaomi manual scene response unavailable')
             else:
                 fun = _LOGGER.info if rdt else _LOGGER.warning
                 fun('Request xiaomi api: %s %s failed, response: %s', api, data, rsp, exc_info=err)
-        if isinstance(rdt, dict) and type(rdt.get('code')) is int and rdt['code'] == 0:
+        if _cloud_response_ok(rdt):
             self._manual_scene_cloud_status(api, True)
         return rdt
 
@@ -432,8 +418,8 @@ class MiotCloud(micloud.MiCloud):
         if api == f'{MANUAL_SCENE_API}/GetManualSceneList':
             return
         entry = getattr(self, 'hass_entry', None)
-        manager = getattr(entry, 'manual_scenes', None) if entry is not None else None
-        if manager is not None:
+        manager = getattr(entry, 'manual_scenes', None)
+        if manager is not None and manager.cloud is self:
             manager.cloud_status(available)
 
     async def async_get_device(self, mac=None, host=None):
@@ -503,8 +489,7 @@ class MiotCloud(micloud.MiCloud):
             'app_ver': 7,
             'plat_form': 0,
         }, debug=False, timeout=60, raise_timeout=raise_timeout) or {}
-        if strict and (not isinstance(rdt, dict) or type(rdt.get('code')) is not int
-                       or rdt['code'] != 0 or 'error' in rdt
+        if strict and (not _cloud_response_ok(rdt)
                        or not isinstance(rdt.get('result'), dict)
                        or not isinstance(rdt['result'].get('homelist'), list)):
             raise MiCloudException('Xiaomi scene homes response is invalid')
@@ -638,11 +623,10 @@ class MiotCloud(micloud.MiCloud):
             raise MiCloudException('Xiaomi manual scene response is invalid')
         # A message fragment alone must never replay a side-effecting request.
         code = rdt.get('code')
-        if type(code) is int and code in (2, 3) and rdt.get('result') is None:
+        if type(code) is int and code in (2, 3) and 'error' not in rdt and rdt.get('result') is None:
             if await self.async_check_auth(notify=True):
                 rdt = await self.async_request_api(api, data, debug=False, timeout=20) or {}
-        if (not isinstance(rdt, dict) or type(rdt.get('code')) is not int
-                or rdt['code'] != 0 or 'error' in rdt or 'result' not in rdt):
+        if not _cloud_response_ok(rdt) or 'result' not in rdt:
             raise MiCloudException('Xiaomi manual scene request failed')
         return rdt['result']
 
@@ -1297,15 +1281,11 @@ class MiotCloud(micloud.MiCloud):
         else:
             response = await session.post(url, data=params, timeout=timeout, headers=headers)
         rsp = await response.text()
-        if not rsp or 'error' in rsp or 'invalid' in rsp:
-            _LOGGER.warning('Error while executing request to %s: %s', url, rsp or response.status)
-        elif 'message' not in rsp:
-            try:
-                signed_nonce = self.signed_nonce(params['_nonce'])
-                rsp = MiotCloud.decrypt_data(signed_nonce, rsp)
-            except ValueError:
-                _LOGGER.warning('Error while decrypting response of request to %s :%s', url, rsp)
-        return rsp
+        # Plain JSON needs no decoding. Words like "error" may also occur
+        # inside an opaque response and are not status flags.
+        if not rsp or rsp.lstrip().startswith(('{', '[')):
+            return rsp
+        return MiotCloud.decrypt_data(self.signed_nonce(params['_nonce']), rsp)
 
     def request_raw(self, url, data=None, method='GET', **kwargs):
         self.session = self.api_session()

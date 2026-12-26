@@ -19,7 +19,7 @@ KEY = ('1', '11')
 
 
 @pytest.fixture
-async def scene_platform(hass):
+async def scene_platform(hass, mock_async_zeroconf):
     entries = []
     clouds = {}
 
@@ -242,14 +242,17 @@ async def test_real_reload_and_option_toggle_keep_entity_identity(hass, scene_pl
     assert hass.data['button'].get_entity(record.entity_id) is not None
 
 
-async def test_new_entity_ids_disambiguate_accounts_and_keep_home_information(hass, scene_platform):
+@pytest.mark.parametrize('home_name, slug', [('Home', 'home'), ('  ', '1')])
+async def test_new_entity_ids_disambiguate_accounts_and_keep_home_information(hass, scene_platform, home_name, slug):
     first = scene_platform(uid='1000')
     second = scene_platform(uid='2000')
+    for _, _, cloud in (first, second):
+        cloud.async_get_manual_scene_homes.return_value[0]['name'] = home_name
     await ready(hass, first[0], first[1])
     await ready(hass, second[0], second[1])
     entities = scene_entities(hass)
     assert len(entities) == 2 and len({entity.entity_id for entity in entities}) == 2
-    assert all('manual_controls_home_11' in entity.entity_id for entity in entities)
+    assert all(f'manual_controls_{slug}_11' in entity.entity_id for entity in entities)
     assert len({entity.device_id for entity in entities}) == 2
 
 

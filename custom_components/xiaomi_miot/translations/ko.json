@@ -137,7 +137,7 @@
                     "trans_options": "속성 값 설명 번역",
                     "disable_message": "미홈 알림 센서 비활성화",
                     "disable_scene_history": "미홈 장면 기록 센서 비활성화",
-                    "disable_manual_scenes": "Xiaomi Home 장면 수동 제어 비활성화"
+                    "disable_manual_scenes": "Xiaomi Home 수동 장면 버튼 비활성화"
                 }
             },
             "cloud_filter": {
@@ -188,7 +188,7 @@
     },
     "exceptions": {
         "scene_unavailable": {
-            "message": "이 장면에 사용할 수 있는 실행 경로가 없습니다."
+            "message": "현재 이 수동 장면을 사용할 수 없습니다."
         },
         "scene_busy": {
             "message": "이 장면이 이미 실행 중입니다."
@@ -202,7 +202,7 @@
     },
     "device": {
         "manual_scenes": {
-            "name": "Xiaomi Home 장면 수동 제어"
+            "name": "Xiaomi Home 수동 장면"
         }
     },
     "entity": {
