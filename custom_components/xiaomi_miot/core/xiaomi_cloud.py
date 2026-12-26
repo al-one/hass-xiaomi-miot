@@ -62,6 +62,20 @@ _LOGGER.addFilter(logger_filter)
 
 ACCOUNT_BASE = 'https://account.xiaomi.com'
 UA = "Android-7.1.1-1.0.0-ONEPLUS A3010-136-%s APP/xiaomi.smarthome APPV/62830"
+MANUAL_SCENE_API = 'appgateway/miot/appsceneservice/AppSceneService'
+
+
+def _cloud_response_ok(response):
+    """Check the cloud envelope, not MIoT property or action result codes."""
+    return (isinstance(response, dict) and 'error' not in response
+            and type(response.get('code')) is int and response['code'] == 0)
+
+
+def manual_scene_id(value):
+    """Keep the original API identifier; bool and container values are not IDs."""
+    if type(value) not in (str, int) or not str(value).strip():
+        raise MiCloudException('Xiaomi manual scene identifier is invalid')
+    return str(value)
 
 
 class MiotCloud(micloud.MiCloud):
@@ -344,6 +358,7 @@ class MiotCloud(micloud.MiCloud):
             params['data'] = self.json_encode(data)
         raise_timeout = kwargs.pop('raise_timeout', None)
         raw = kwargs.pop('raw', self.sid != 'xiaomiio')
+        scene_request = api.startswith(MANUAL_SCENE_API + '/')
         rsp = err = None
         try:
             if raw:
@@ -357,33 +372,55 @@ class MiotCloud(micloud.MiCloud):
                     partial(self.request, self.get_api_url(api), params, **kwargs)
                 )
             rdt = json.loads(rsp)
-            if debug:
+            if debug and not scene_request:
                 _LOGGER.debug(
                     'Request miot api: %s %s result: %s',
                     api, data, rsp,
                 )
             self.attrs['timeouts'] = 0
-        except asyncio.TimeoutError as exc:
+        except asyncio.TimeoutError:
+            self._manual_scene_cloud_status(api, False)
             if raise_timeout:
-                raise exc
-            self.attrs.setdefault('timeouts', 0)
-            self.attrs['timeouts'] += 1
-            if 5 < self.attrs['timeouts'] <= 10:
-                _LOGGER.error('Request xiaomi api: %s %s timeout, exception: %s', api, data or {}, exc)
-            elif self.attrs['timeouts'] <= 5:
-                _LOGGER.warning('Request xiaomi api: %s timeout (%s times)', api, self.attrs['timeouts'])
+                raise
+            count = self.attrs.get('timeouts', 0) + 1
+            self.attrs['timeouts'] = count
+            if count <= 10:
+                log = _LOGGER.warning if count <= 5 else _LOGGER.error
+                log('Request xiaomi api: %s timeout (%s times)', api, count)
             return None
+        except (aiohttp.ClientConnectionError, requests.exceptions.ConnectionError,
+                requests.exceptions.Timeout):
+            self._manual_scene_cloud_status(api, False)
+            raise
         except (TypeError, ValueError) as exc:
             rdt = None
             err = exc
-        code = rdt.get('code') if rdt else None
+        code = rdt.get('code') if isinstance(rdt, dict) else None
         if code == 3:
             self._logout()
-            _LOGGER.warning('Unauthorized while request to %s, response: %s, logged out.', api, rsp)
+            if scene_request:
+                _LOGGER.warning('Xiaomi manual scene authorization rejected')
+            else:
+                _LOGGER.warning('Unauthorized while request to %s, response: %s, logged out.', api, rsp)
         elif code or not rdt:
-            fun = _LOGGER.info if rdt else _LOGGER.warning
-            fun('Request xiaomi api: %s %s failed, response: %s', api, data, rsp, exc_info=err)
+            if scene_request:
+                _LOGGER.debug('Xiaomi manual scene response unavailable')
+            else:
+                fun = _LOGGER.info if rdt else _LOGGER.warning
+                fun('Request xiaomi api: %s %s failed, response: %s', api, data, rsp, exc_info=err)
+        if _cloud_response_ok(rdt):
+            self._manual_scene_cloud_status(api, True)
         return rdt
+
+    def _manual_scene_cloud_status(self, api, available):
+        # A single home cannot determine account health. Alternating failed
+        # and successful list reads would otherwise requeue their own refresh.
+        if api == f'{MANUAL_SCENE_API}/GetManualSceneList':
+            return
+        entry = getattr(self, 'hass_entry', None)
+        manager = getattr(entry, 'manual_scenes', None)
+        if manager is not None and manager.cloud is self:
+            manager.cloud_status(available)
 
     async def async_get_device(self, mac=None, host=None):
         dvs = await self.async_get_devices() or []
@@ -442,7 +479,7 @@ class MiotCloud(micloud.MiCloud):
                 has_more = result.get('has_more') and start_did
         return list(devices.values())
 
-    async def get_home_devices(self, raise_timeout: bool = False):
+    async def get_home_devices(self, raise_timeout: bool = False, *, strict: bool = False):
         rdt = await self.async_request_api('v2/homeroom/gethome_merged', {
             'fg': True,
             'fetch_share': True,
@@ -452,7 +489,14 @@ class MiotCloud(micloud.MiCloud):
             'app_ver': 7,
             'plat_form': 0,
         }, debug=False, timeout=60, raise_timeout=raise_timeout) or {}
+        if strict and (not _cloud_response_ok(rdt)
+                       or not isinstance(rdt.get('result'), dict)
+                       or not isinstance(rdt['result'].get('homelist'), list)):
+            raise MiCloudException('Xiaomi scene homes response is invalid')
         result = rdt.get('result') or {}
+        if strict:
+            # Scene discovery needs only homes, not the device/room mapping.
+            return result
         if not result:
             _LOGGER.warning('Got xiaomi home devices for %s failed: %s', self.username, rdt)
         devices = result.setdefault('devices', {})
@@ -552,6 +596,61 @@ class MiotCloud(micloud.MiCloud):
     async def async_get_homerooms(self, renew=False):
         dat = await self.async_get_devices(renew=renew, return_all=True) or {}
         return dat.get('homes') or []
+
+    async def async_get_manual_scene_homes(self):
+        """A complete, validated home snapshot without refreshing every device."""
+        result = await self.get_home_devices(strict=True)
+        homes = result['homelist']
+        if any(not isinstance(home, dict) for home in homes):
+            raise MiCloudException('Xiaomi scene homes list is invalid')
+        return homes
+
+    async def async_get_manual_scene_home(self, home):
+        """Keep per-home failure distinct from a confirmed empty scene list."""
+        result = await self._async_request_manual_scene_api('GetManualSceneList', {
+            'home_id': manual_scene_id(home['home_id']),
+            'owner_uid': manual_scene_id(home['owner_uid']),
+            'source': 'zkp', 'get_type': 2,
+        })
+        if not isinstance(result, list):
+            raise MiCloudException('Xiaomi manual scene list is invalid')
+        return result
+
+    async def _async_request_manual_scene_api(self, method, data):
+        api = f'{MANUAL_SCENE_API}/{method}'
+        rdt = await self.async_request_api(api, data, debug=False, timeout=20) or {}
+        if not isinstance(rdt, dict):
+            raise MiCloudException('Xiaomi manual scene response is invalid')
+        # A message fragment alone must never replay a side-effecting request.
+        code = rdt.get('code')
+        if type(code) is int and code in (2, 3) and 'error' not in rdt and rdt.get('result') is None:
+            if await self.async_check_auth(notify=True):
+                rdt = await self.async_request_api(api, data, debug=False, timeout=20) or {}
+        if not _cloud_response_ok(rdt) or 'result' not in rdt:
+            raise MiCloudException('Xiaomi manual scene request failed')
+        return rdt['result']
+
+    async def async_run_manual_scene(self, scene):
+        data = {
+            'owner_uid': manual_scene_id(scene.get('owner_uid')),
+            'scene_id': manual_scene_id(scene.get('scene_id')),
+            'scene_type': 2,
+        }
+        for field in ('home_id', 'room_id'):
+            if scene.get(field) is not None:
+                data[field] = manual_scene_id(scene[field])
+        key = (data['owner_uid'], data.get('home_id'), data['scene_id'])
+        running = self.__dict__.setdefault('_manual_scene_in_flight', set())
+        if key in running:
+            raise MiCloudException('Xiaomi manual scene is already running')
+        running.add(key)
+        try:
+            result = await self._async_request_manual_scene_api('NewRunScene', data)
+            if type(result) is not bool:
+                raise MiCloudException('Xiaomi manual scene execution result is invalid')
+            return result
+        finally:
+            running.discard(key)
 
     async def async_get_beaconkey(self, did):
         dat = {'did': did, 'pdid': 1}
@@ -1182,15 +1281,11 @@ class MiotCloud(micloud.MiCloud):
         else:
             response = await session.post(url, data=params, timeout=timeout, headers=headers)
         rsp = await response.text()
-        if not rsp or 'error' in rsp or 'invalid' in rsp:
-            _LOGGER.warning('Error while executing request to %s: %s', url, rsp or response.status)
-        elif 'message' not in rsp:
-            try:
-                signed_nonce = self.signed_nonce(params['_nonce'])
-                rsp = MiotCloud.decrypt_data(signed_nonce, rsp)
-            except ValueError:
-                _LOGGER.warning('Error while decrypting response of request to %s :%s', url, rsp)
-        return rsp
+        # Plain JSON needs no decoding. Words like "error" may also occur
+        # inside an opaque response and are not status flags.
+        if not rsp or rsp.lstrip().startswith(('{', '[')):
+            return rsp
+        return MiotCloud.decrypt_data(self.signed_nonce(params['_nonce']), rsp)
 
     def request_raw(self, url, data=None, method='GET', **kwargs):
         self.session = self.api_session()
