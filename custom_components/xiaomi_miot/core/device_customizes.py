@@ -2734,6 +2734,11 @@ DEVICE_CUSTOMIZES = {
     },
     'xiaomi.vacuum.d102gl': {
         'interval_seconds': 120,
+        'vacuum_room_action': ['get_room_configs', ''],
+        'vacuum_room_property': 'room_information',
+        'vacuum_map_id': '{{ attrs["vacuum_map.current_map_id"] }}',
+        'vacuum_map_id_properties': 'vacuum_map.current_map_id',
+        'vacuum_room_clean_action': ['start_vacuum_room_sweep', '{{ area_ids | map("int") | list | tojson }}'],
         'button_actions': 'start_sweep,start_only_sweep,start_mop,start_sweep_mop,start_custom_sweep,start_mop_wash,'
                           'pause_sweeping,continue_sweep,start_dust_arrest,start_dry,start_eject,back_mop_wash,'
                           'stop_sweeping,stop_and_gocharge,stop_mop_wash,stop_dry,identify',
@@ -2962,7 +2967,7 @@ DEVICE_CUSTOMIZES = {
         'vacuum_map_type': 'interim_file',
         'vacuum_map_name': '{{ uid ~ "/" ~ did ~ "/0" }}',
         'vacuum_room_map_action': 'get_map_data',
-        'vacuum_room_map_id_key': 'mapId',
+        'vacuum_map_id': '{{ map_data.mapId }}',
         'vacuum_rooms_template': (
             '{% set fields = room_data.get("fields") if room_data is mapping else none %}'
             '{% if fields is sequence and fields is not string and fields is not mapping and fields | length > 3 and fields[3] is string and fields[3].strip() %}'
