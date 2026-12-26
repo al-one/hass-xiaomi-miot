@@ -1,3 +1,4 @@
+import copy
 from enum import StrEnum
 
 from awesomeversion import AwesomeVersion
@@ -8,6 +9,8 @@ from homeassistant.core_config import DATA_CUSTOMIZE
 from .device_customizes import DEVICE_CUSTOMIZES, GLOBAL_CONVERTERS  # noqa
 from .miot_local_devices import MIOT_LOCAL_MODELS  # noqa
 from .translation_languages import TRANSLATION_LANGUAGES  # noqa
+
+BUILTIN_DEVICE_CUSTOMIZES = {k: copy.deepcopy(v) for k, v in DEVICE_CUSTOMIZES.items()}
 
 DOMAIN = 'xiaomi_miot'
 DEFAULT_NAME = 'Xiaomi Miot'
