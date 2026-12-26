@@ -13,7 +13,7 @@ from pytest_homeassistant_custom_component.common import mock_restore_cache_with
 from custom_components.xiaomi_miot.core.coordinator import DataCoordinator
 from custom_components.xiaomi_miot.core.device_customizes import DEVICE_CUSTOMIZES
 from custom_components.xiaomi_miot.core.utils import latest_cloud_property
-from custom_components.xiaomi_miot.core.xiaomi_cloud import MiCloudException
+from custom_components.xiaomi_miot.core.xiaomi_cloud import MiCloudException, MiotCloud
 from custom_components.xiaomi_miot.sensor import SensorEntity
 
 
@@ -91,13 +91,19 @@ async def test_duplicates_older_and_same_time_conflict(co2_device):
     assert device.props['environment.co2_density'] == 1218
 
 
-async def test_error_envelope_cannot_refresh_an_observation(co2_device):
-    timestamp = int(dt.now().timestamp())
-    co2_device.cloud.async_get_user_device_data.return_value = {
-        'code': 0, 'error': 'unavailable', 'result': [record(timestamp=timestamp)],
-    }
-    await co2_device.update_miio_cloud_records()
-    assert 'environment.co2_density' not in co2_device.props
+async def test_invalid_cloud_envelopes_do_not_refresh_an_observation(hass, co2_device, freezer):
+    device = co2_device
+    sensor = make_sensor(device)
+    await update(device, [record(timestamp=int(dt.now().timestamp()))])
+    freezer.tick(901)
+    device.cloud = MiotCloud(hass, 'demo', 'synthetic')
+    device.cloud.async_login = AsyncMock()
+    rows = [record(1101, int(dt.now().timestamp()))]
+    for payload in [{'code': 0, 'error': 'unavailable', 'result': rows}, rows]:
+        device.cloud.async_request_rc4_api = AsyncMock(return_value=json.dumps(payload))
+        await device.update_miio_cloud_records()
+        assert device.props['environment.co2_density'] == 1218
+        assert not sensor.available
 
 
 @pytest.mark.parametrize('response', [None, {}, {'code': 1, 'result': [record()]}, {'code': False, 'result': [record()]},
