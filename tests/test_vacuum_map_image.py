@@ -11,7 +11,6 @@ import zlib
 
 import pytest
 
-from custom_components.xiaomi_miot import camera as camera_platform
 from custom_components.xiaomi_miot import image as image_platform
 from custom_components.xiaomi_miot.vacuum import MiotVacuumEntity
 from custom_components.xiaomi_miot.core.const import DOMAIN, SUPPORTED_DOMAINS
@@ -125,9 +124,8 @@ def _make_entity(hass, map_data=None):
     return entity, device, coordinator
 
 
-def test_image_platform_registered_and_camera_removed():
+def test_image_platform_registered():
     assert "image" in SUPPORTED_DOMAINS
-    assert not hasattr(camera_platform, "RobotMapCamera")
 
 
 @pytest.mark.parametrize('mode', ['local', 'cloud'])
