@@ -1388,6 +1388,11 @@ class Device(CustomConfigHelper):
                     continue
                 results.append(await self.miio2miot.async_set_property(self.local, siid, piid, param['value']))
         elif self.local:
+            # Token-only GM35XM entries lack the DID used by Xiaomi Home for LAN writes.
+            if self.model == 'gerwin.curtain.gm35xm' and not self.did and self.local.miio.device_id:
+                for param in params:
+                    if not param.get('did'):
+                        param['did'] = str(self.local.miio.device_id)
             results = await self.local.async_send('set_properties', params)
         if self.cloud and cloud_params and not self.local_only:
             if self.custom_config_bool('cloud_set_single'):
