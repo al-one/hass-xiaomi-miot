@@ -1,0 +1,32 @@
+{
+  "type": "urn:miot-spec-v2:device:vacuum:0000A006:xtl-xm2216:4",
+  "description": "Robot Cleaner",
+  "services": [
+    {
+      "iid": 2,
+      "type": "urn:miot-spec-v2:service:vacuum:00007810:xtl-xm2216:1",
+      "properties": [
+        {"iid": 2, "type": "urn:miot-spec-v2:property:status:00000007:xtl-xm2216:1", "format": "uint8", "access": ["read", "notify"], "value-list": [{"value": 1, "description": "Idle"}]}
+      ],
+      "actions": [
+        {"iid": 2, "type": "urn:miot-spec-v2:action:stop-sweeping:00002805:xtl-xm2216:1", "in": [], "out": []}
+      ]
+    },
+    {
+      "iid": 17,
+      "type": "urn:xtl-spec:service:robotic-vacuum:00007802:xtl-xm2216:1",
+      "properties": [
+        {"iid": 8, "type": "urn:xtl-spec:property:clean-type:00000008:xtl-xm2216:1", "format": "uint8", "access": []},
+        {"iid": 9, "type": "urn:xtl-spec:property:clean-type-status:00000009:xtl-xm2216:1", "format": "uint8", "access": ["read", "notify"]},
+        {"iid": 34, "type": "urn:xtl-spec:property:clean-values:00000022:xtl-xm2216:1", "format": "string", "access": ["read", "notify"]},
+        {"iid": 38, "type": "urn:xtl-spec:property:map-data:00000026:xtl-xm2216:1", "format": "string", "access": []},
+        {"iid": 48, "type": "urn:xtl-spec:property:return-status:00000030:xtl-xm2216:1", "format": "uint8", "access": ["read", "notify"]}
+      ],
+      "actions": [
+        {"iid": 1, "type": "urn:xtl-spec:action:start-clean:00002801:xtl-xm2216:1", "in": [8, 34], "out": []},
+        {"iid": 3, "type": "urn:xtl-spec:action:stop-clean:00002803:xtl-xm2216:1", "in": [], "out": []},
+        {"iid": 12, "type": "urn:xtl-spec:action:get-map-data:0000280c:xtl-xm2216:1", "in": [], "out": [38]}
+      ]
+    }
+  ]
+}

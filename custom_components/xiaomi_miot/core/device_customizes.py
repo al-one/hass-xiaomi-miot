@@ -2675,9 +2675,70 @@ DEVICE_CUSTOMIZES = {
             {'interval': 300, 'props': 'filter_l*,mop_l*,dust_bag_l*,brush_l*,detergent_l*'},
             {'interval': 999, 'props': 'clean_record'},
         ],
+        'vacuum_map_type': 'interim_file',
+        'vacuum_map_name': (
+            '{% set raw = attrs.get("vacuum_map.map_obj_name") %}'
+            '{% if raw is string and raw.strip().startswith("{") %}'
+            '{{ (raw | from_json).get("obj_name", "") }}'
+            '{% elif raw is mapping %}'
+            '{{ raw.get("obj_name", "") }}'
+            '{% elif raw is string %}'
+            '{{ raw }}'
+            '{% else %}'
+            '{{ "" }}'
+            '{% endif %}'
+        ),
+        'vacuum_map_template': (
+            '{% set p = map_obj.get("position") if map_obj is mapping else none %}'
+            '{% set dock_x = map_obj.get("pile_x") if map_obj is mapping else none %}'
+            '{% set dock_y = map_obj.get("pile_y") if map_obj is mapping else none %}'
+            '{% set has_rooms = map_obj is mapping and map_obj.get("room_attrs") is sequence and map_obj.get("room_attrs") is not string and map_obj.get("room_attrs") is not mapping %}'
+            '{% set ns = namespace(rooms=[]) %}'
+            '{% if has_rooms %}'
+            '{% for r in map_obj.room_attrs %}'
+            '{% if r is mapping %}'
+            '{% set ns.rooms = ns.rooms + [{"id": r.get("id"), "name": r.get("room_name")}] %}'
+            '{% endif %}'
+            '{% endfor %}'
+            '{% endif %}'
+            '{% set valid_rooms = has_rooms and (ns.rooms | length > 0 or map_obj.room_attrs | length == 0) %}'
+            '{% set has_pos = map_obj is mapping and p is mapping and p.get("x") is number and p.get("x") is not boolean and p.get("y") is number and p.get("y") is not boolean and dock_x is number and dock_x is not boolean and dock_y is number and dock_y is not boolean %}'
+            '{% if has_pos and valid_rooms %}'
+            '{{ {"map_id": map_obj.get("map_id"), "rooms": ns.rooms, "x_to_dock": p.x - dock_x, "y_to_dock": p.y - dock_y} }}'
+            '{% elif has_pos %}'
+            '{{ {"map_id": map_obj.get("map_id"), "x_to_dock": p.x - dock_x, "y_to_dock": p.y - dock_y} }}'
+            '{% elif valid_rooms %}'
+            '{{ {"map_id": map_obj.get("map_id"), "rooms": ns.rooms} }}'
+            '{% elif map_obj is mapping %}'
+            '{{ {"map_id": map_obj.get("map_id")} }}'
+            '{% else %}'
+            '{{ none }}'
+            '{% endif %}'
+        ),
+        'vacuum_rooms_template': (
+            '{% if room_data is mapping and room_data.get("rooms") is sequence and room_data.get("rooms") is not string and room_data.get("rooms") is not mapping %}'
+            '{{ room_data.rooms }}'
+            '{% elif room_data is mapping and room_data.get("room_attrs") is sequence and room_data.get("room_attrs") is not string and room_data.get("room_attrs") is not mapping %}'
+            '{% set ns = namespace(items=[]) %}'
+            '{% for r in room_data.room_attrs %}'
+            '{% if r is mapping %}'
+            '{% set ns.items = ns.items + [{"id": r.get("id"), "name": r.get("room_name")}] %}'
+            '{% endif %}'
+            '{% endfor %}'
+            '{{ ns.items if (ns.items | length > 0 or room_data.room_attrs | length == 0) else none }}'
+            '{% else %}'
+            '{{ none }}'
+            '{% endif %}'
+        ),
+        'vacuum_room_clean_action': ['start_vacuum_room_sweep', '{{ area_ids | map("int") | list | tojson }}'],
     },
     'xiaomi.vacuum.d102gl': {
         'interval_seconds': 120,
+        'vacuum_room_action': ['get_room_configs', ''],
+        'vacuum_room_property': 'room_information',
+        'vacuum_map_id': '{{ attrs["vacuum_map.current_map_id"] }}',
+        'vacuum_map_id_properties': 'vacuum_map.current_map_id',
+        'vacuum_room_clean_action': ['start_vacuum_room_sweep', '{{ area_ids | map("int") | list | tojson }}'],
         'button_actions': 'start_sweep,start_only_sweep,start_mop,start_sweep_mop,start_custom_sweep,start_mop_wash,'
                           'pause_sweeping,continue_sweep,start_dust_arrest,start_dry,start_eject,back_mop_wash,'
                           'stop_sweeping,stop_and_gocharge,stop_mop_wash,stop_dry,identify',
@@ -2728,17 +2789,14 @@ DEVICE_CUSTOMIZES = {
         # were derived from the full exported spec, not guessed.
         'interval_seconds': 120,
         'exclude_miot_services': 'vacuum_map,custom,voice_management,ai_small_pictures,self_check',
-        # `room_information`/`restricted_sweep_areas`/`restricted_walls`/`order_clean`/
-        # `enable_time_period` stay excluded on purpose: room, zone, schedule and DND
-        # data are all read directly (and their editing entities built dynamically) by
-        # MiotOv42glVacuumEntity in vacuum.py instead of the generic property-to-entity
-        # pipeline - see the README's room/zone/schedule section.
         'exclude_miot_properties': 'vacuum_frameware_version,common_params,button_type,current_cleaning_config,'
                                    'user_define_sweep_cfg,user_define_sweep_id,vacuum_route,action_result,'
                                    'plugin_info_remind,notice,sweep_ai_object,sweep_furniture,carpet_object,'
                                    'water_check_list,furniture_for_automation,sill,zone_ids,restricted_sweep_areas,'
                                    'restricted_walls,vacuum_room_ids,room_information,order_clean,'
                                    'enable_time_period,map_complete_dialog,fault_ids',
+        'vacuum_room_property': 'room_information',
+        'vacuum_room_clean_action': 'start_vacuum_room_sweep',
         # `fault` is deliberately NOT listed here even though it's a plain readable property -
         # MiotFaultLabelConv (append_converters below) already registers a `sensor.fault`
         # converter with the same attr/domain, and the generic entity-creation pass below skips
@@ -2753,13 +2811,6 @@ DEVICE_CUSTOMIZES = {
                                     'auto_water_change_installed',
         'switch_properties': 'no_disturb,alarm,physical_control_locked',
         'number_properties': 'frequency_mop_wash_by_time',
-        # DND (`enable_time_period`)/schedule (`order_clean`) are deliberately NOT
-        # wired here as converters - vacuum.py's MiotOv42glVacuumEntity builds their
-        # time/switch/select sub-entities directly (see its DND/schedule sections),
-        # with correct read-modify-write via in-memory state. A converter-based
-        # duplicate of the same entities used to exist here; it was removed both for
-        # the duplication and because its read-modify-write cache never actually
-        # round-tripped through `device.props`, clobbering sibling fields on write.
         'append_converters': [
             {
                 'services': ['vacuum'],
@@ -2897,6 +2948,8 @@ DEVICE_CUSTOMIZES = {
         'button_actions': 'stop_working,flush_work,start_foam,clean_work',
     },
     'xtl.vacuum.xm2216': {  # poorly spec
+        'vacuum_stop_action': 'stop_clean',
+        'vacuum_room_clean_prepare': {'action': 'stop_clean', 'delay': 2, 'ignore_error': True},
         'button_actions': 'stop_clean,seek_robot',
         'select_actions': 'pause_continue_work,set_clean_mode,set_fan_mode,set_water_mode,set_dust_collection,manual_control',
         'sensor_properties': 'status,robot_status,clean_time,clean_area,error,message',
@@ -2911,6 +2964,30 @@ DEVICE_CUSTOMIZES = {
             {'interval': 81, 'props': 'clean_values,error,message,station_error'},
             {'interval': 301, 'props': 'consumables,filter_l*,brush_l*,detergent_l*,dust_bag_l*'},
         ],
+        'vacuum_map_type': 'interim_file',
+        'vacuum_map_name': '{{ uid ~ "/" ~ did ~ "/0" }}',
+        'vacuum_room_map_action': 'get_map_data',
+        'vacuum_map_id': '{{ map_data.mapId }}',
+        'vacuum_rooms_template': (
+            '{% set fields = room_data.get("fields") if room_data is mapping else none %}'
+            '{% if fields is sequence and fields is not string and fields is not mapping and fields | length > 3 and fields[3] is string and fields[3].strip() %}'
+            '{% set rooms = fields[3] | from_json %}'
+            '{% if rooms is sequence and rooms is not string and rooms is not mapping %}'
+            '{% set ns = namespace(items=[]) %}'
+            '{% for r in rooms %}'
+            '{% if r is mapping %}'
+            '{% set ns.items = ns.items + [{"id": r.get("room_id"), "name": r.get("name") or r.get("room_name")}] %}'
+            '{% endif %}'
+            '{% endfor %}'
+            '{{ ns.items if (ns.items | length > 0 or rooms | length == 0) else none }}'
+            '{% else %}'
+            '{{ none }}'
+            '{% endif %}'
+            '{% else %}'
+            '{{ none }}'
+            '{% endif %}'
+        ),
+        'vacuum_room_clean_action': ['start_clean', 3, '{{ area_ids | map("int") | list | tojson }}'],
     },
     'xwhzp.diffuser.xwxfj': {
         'sensor_properties': 'fragrance_liquid_left_level',

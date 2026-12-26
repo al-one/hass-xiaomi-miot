@@ -66,15 +66,40 @@ def derive_map_key(model: str, did: str) -> bytes:
     return hashlib.md5(encrypted).digest()
 
 
-def decrypt_map_payload(raw_bytes: bytes, model: str, did: str) -> dict:
+def _inflate_json_bytes(compressed: bytes, max_bytes: int | None = None) -> bytes:
+    if max_bytes is None:
+        return zlib.decompress(compressed)
+    inflater = zlib.decompressobj()
+    raw = inflater.decompress(compressed, max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise ValueError('decoded vacuum map payload is too large')
+    if not inflater.eof or inflater.unused_data:
+        raise ValueError('invalid zlib stream in vacuum map payload')
+    return raw
+
+
+def decrypt_map_payload(raw_bytes: bytes, model: str, did: str, *, max_bytes: int | None = None) -> dict:
     """`raw_bytes` is the exact content served by MAP_FILE_URL_API's signed
-    download URL: `{"version": 2, "data": "<base64>"}`. Returns the decoded
-    map JSON - see the module docstring above for the fields it carries."""
-    envelope = json.loads(raw_bytes)
-    if envelope.get('version') != 2:
-        raise ValueError(f'unsupported map envelope version: {envelope.get("version")}')
-    ciphertext = base64.b64decode(envelope['data'])
-    key = derive_map_key(model, did)
-    plain = _aes_cbc_decrypt(ciphertext, key)
-    inflated = zlib.decompress(plain)
-    return json.loads(inflated)
+    download URL: either an encrypted v2 JSON envelope
+    (`{"version": 2, "data": "<base64>"}`, e.g. xiaomi.vacuum.ov42gl) or an
+    unencrypted base64-encoded zlib JSON blob (e.g. xiaomi.vacuum.c107).
+    Returns the decoded map JSON - see the module docstring above for the
+    fields it carries."""
+    stripped = raw_bytes.strip()
+    if stripped.startswith(b'{'):
+        envelope = json.loads(stripped)
+        if envelope.get('version') != 2:
+            raise ValueError(f'unsupported map envelope version: {envelope.get("version")}')
+        ciphertext = base64.b64decode(envelope['data'])
+        key = derive_map_key(model, did)
+        plain = _aes_cbc_decrypt(ciphertext, key)
+        inflated = _inflate_json_bytes(plain, max_bytes=max_bytes)
+    else:
+        inflated = _inflate_json_bytes(
+            base64.b64decode(b''.join(stripped.split()), validate=True),
+            max_bytes=max_bytes,
+        )
+    decoded = json.loads(inflated)
+    if not isinstance(decoded, dict):
+        raise ValueError('decoded vacuum map payload is not a JSON object')
+    return decoded

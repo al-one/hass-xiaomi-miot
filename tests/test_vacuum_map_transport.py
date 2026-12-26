@@ -90,6 +90,14 @@ async def test_same_signed_url_downloads_changed_content(transport):
     assert factory.return_value.__aexit__.await_count == 2
 
 
+async def test_plain_json_map_download(transport):
+    client, cloud, session, _, _ = transport
+    client = VacuumMapClient(client._hass, model='xtl.vacuum.xm2216', did='test-device')
+    payload = {'fields': ['', '', '', '[{"room_id": 7, "name": "Kitchen"}]']}
+    session.get.return_value = Download(chunks=[json.dumps(payload).encode()])
+    assert await client.async_fetch(cloud, OBJ_NAME) == payload
+
+
 @pytest.mark.parametrize("change", ["clock", "cloud", "account", "region", "object", "clear"])
 async def test_signing_cache_is_scoped_and_expires(transport, change):
     client, cloud, session, _, clock = transport

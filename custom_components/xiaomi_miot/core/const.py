@@ -40,6 +40,7 @@ SUPPORTED_DOMAINS = [
     'humidifier',
     'media_player',
     'camera',
+    'image',
     'vacuum',
     'water_heater',
     'device_tracker',

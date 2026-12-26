@@ -170,6 +170,26 @@ domain.your_entity_id_xxxx:
   reverse_state: true  # Reverse the On/Off state of a binary sensor
 ```
 
+### Vacuum room map identity
+
+`vacuum_map_id` binds a room to a map when using native area cleaning. It accepts a fixed
+integer or string (single-map devices only), or a Jinja template with `map_data` (the
+freshly downloaded map object) and `attrs` (device property values). A fixed value cannot
+detect a floor switch. For templates using `attrs`, list every required MIoT property by
+its full service/property name in `vacuum_map_id_properties`; these properties are read
+on demand when listing rooms and again before cleaning. If a required value is missing,
+room cleaning is rejected rather than using cached property values. For example:
+
+```yaml
+vacuum_map_id: '{{ attrs["vacuum_map.current_map_id"] }}'
+vacuum_map_id_properties: vacuum_map.current_map_id
+```
+
+For a cloud-map source, `vacuum_map_id: '{{ map_data.mapId }}'` reads the ID from the
+current downloaded map. A changed ID requires remapping the HA area to the new room;
+existing unprefixed room mappings must also be remapped. Map IDs must be stable and
+unique across floors to provide cross-floor protection.
+
 ### Filter entity attributes
 
 > Too many entity attributes will make your HA's database very large. If some entity attributes are useless to you, you can configure `exclude_state_attributes` to ignore them.

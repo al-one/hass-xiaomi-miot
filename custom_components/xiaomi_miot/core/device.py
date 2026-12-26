@@ -212,6 +212,7 @@ class Device(CustomConfigHelper):
         self.coordinators: list[DataCoordinator] = []
         self.main_coordinators: list[DataCoordinator] = []
         self.vacuum_map_coordinator: Optional[DataCoordinator] = None
+        self._vacuum_map_source = None
         self._local_fails = 0
         self._local_state = None
         self._local_backoff_until = 0
@@ -287,10 +288,13 @@ class Device(CustomConfigHelper):
 
         self.coordinators.clear()
         self.main_coordinators.clear()
+        if self._vacuum_map_source is not None:
+            self._vacuum_map_source.clear()
 
         # A registry disable retains entities and their converters/spec references.
         # Only final unload should invalidate their shared specification cache.
         if unload_spec:
+            self._vacuum_map_source = None
             self.spec = None
             self.hass.data[DOMAIN].setdefault('miot_specs', {}).pop(self.model, None)
 
@@ -625,18 +629,19 @@ class Device(CustomConfigHelper):
             lst.append(
                 DataCoordinator(self, self.update_miio_commands, update_interval=timedelta(seconds=interval)),
             )
-        if self.vacuum_map_property and not self.custom_config_bool('disable_map_camera'):
+        if self.vacuum_map_property and self.cloud and self.did and not (
+            self.custom_config_bool('disable_map_image')
+            or self.custom_config_bool('disable_map_camera')
+        ):
             # Own, much slower coordinator: this downloads+decrypts a cloud
             # file (not a local miIO property poll), so it's independent of
             # the interval/chunk_coordinators tuning above. 30s matches how
             # fluidly a live cleaning session's robot position/trail update
             # without pushing so hard it risks Xiaomi cloud rate-limiting.
             # This is the single source of truth for the decoded map
-            # (Device.data['vacuum_map']) - camera.py's RobotMapCamera reads
-            # it via self.vacuum_map_coordinator instead of downloading its
-            # own copy, so gating on the same `disable_map_camera` flag the
-            # camera used to check on its own actually stops all cloud
-            # polling for opted-out users, not just the camera's rendering.
+            # (Device.data['vacuum_map']) - image.py's RobotMapImageEntity
+            # reads it via self.vacuum_map_coordinator instead of downloading
+            # its own copy.
             self.vacuum_map_coordinator = DataCoordinator(self, self.update_vacuum_map, update_interval=timedelta(seconds=30))
             lst.append(self.vacuum_map_coordinator)
         self.coordinators.extend(lst)
@@ -1756,66 +1761,41 @@ class Device(CustomConfigHelper):
         return srv.get_property('map_obj_name') if srv else None
 
     async def update_vacuum_map(self):
-        """Downloads and decrypts this vacuum's cloud map file (see
-        core/vacuum_map_codec.py for the full pipeline). The decoded JSON is
-        stashed on `self.data['vacuum_map']` - not exposed as a regular
-        property/sensor since it's a large nested structure, not a simple
-        value. camera.py's RobotMapCamera is the reader: it subscribes to
-        this method's coordinator (`self.vacuum_map_coordinator`) instead of
-        polling the cloud itself, so this is the single source of truth for
-        the decoded map - see `init_coordinators` for the `disable_map_camera`
-        gating that also applies here."""
-        from .vacuum_map_codec import decrypt_map_payload, MAP_FILE_URL_API
+        """Refresh the map snapshot used by the image entity."""
+        from .vacuum_map import MAP_FETCH_SKIPPED, VacuumMapSource, vacuum_map_cloud_scope
 
         prop = self.vacuum_map_property
-        if not prop or not self.local or not self.cloud or not self.did:
+        # Account-backed local mode still uses the cloud for map files.
+        if not prop or not self.cloud or not self.did:
             return self.data.get('vacuum_map')
         try:
-            results = await self.local.async_get_properties_for_mapping(
-                did=self.did,
-                mapping={'map_obj_name': {'siid': prop.siid, 'piid': prop.iid}},
+            values = await self.async_get_properties(
+                {prop.full_name: {'siid': prop.siid, 'piid': prop.iid}},
+                update_entity=False,
             )
+            raw_obj = values.get(prop.full_name)
+            if raw_obj is None:
+                raw_obj = self.props.get(prop.full_name)
             obj_name = None
-            for item in results or []:
-                if item.get('code') == 0 and item.get('value'):
-                    obj_name = (json.loads(item['value']) or {}).get('obj_name')
-                    break
+            if isinstance(raw_obj, dict):
+                obj_name = raw_obj.get('obj_name')
+            elif isinstance(raw_obj, str):
+                val = raw_obj.strip()
+                if val.startswith('{'):
+                    parsed = json.loads(val)
+                    obj_name = parsed.get('obj_name') if isinstance(parsed, dict) else None
+                else:
+                    obj_name = val
             if not obj_name:
                 return self.data.get('vacuum_map')
 
-            result = await self.cloud.async_request_api(MAP_FILE_URL_API, {'obj_name': obj_name}) or {}
-            url = (result.get('result') or {}).get('url')
-            if not url:
-                self.log.debug('%s: vacuum map url missing in response: %s', self.name_model, result)
-                return self.data.get('vacuum_map')
-
-            # The decrypt algorithm was reverse-engineered specifically from
-            # 3iRobotics' own plugin (identifiable by this bucket name
-            # prefix in the signed URL) - refuse to even try decoding a
-            # response that doesn't match, rather than raising a confusing
-            # decrypt error for some other manufacturer's vacuum that
-            # happens to expose the same map-obj-name property.
-            if '3irobotic-' not in url:
-                self.log.warning(
-                    '%s: vacuum map url does not look like a 3iRobotics bucket, skipping decode: %s',
-                    self.name_model, url,
-                )
-                return self.data.get('vacuum_map')
-
-            session = async_get_clientsession(self.hass)
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
-                raw_bytes = await resp.read()
-            map_data = decrypt_map_payload(raw_bytes, self.model, str(self.did))
-            if map_data != self.data.get('vacuum_map'):
-                # Only replace with a new object when the content actually
-                # changed - camera.py's render cache keys off id(map_data),
-                # so keeping the same reference across identical polls lets
-                # it skip a full Pillow re-render for no reason every 30s.
+            source = VacuumMapSource.for_device(self, self.hass)
+            key = (self.cloud, obj_name, *vacuum_map_cloud_scope(self.cloud))
+            map_data = await source.async_request(key, 30)
+            if map_data is not None and map_data is not MAP_FETCH_SKIPPED and map_data != self.data.get('vacuum_map'):
                 self.data['vacuum_map'] = map_data
-            return self.data['vacuum_map']
+            return self.data.get('vacuum_map')
         except Exception as exc:
-            # A transient cloud/network miss shouldn't blank out an
-            # otherwise-good map - keep serving the last successful decode.
             self.log.debug('%s: update vacuum map failed, keeping last map: %s', self.name_model, exc)
             return self.data.get('vacuum_map')
 
