@@ -54,6 +54,7 @@ def make_device(hass, request):
             hass=hass,
             cloud=None,
             id="test-entry",
+            entry=None,
             adders={},
             get_config=lambda key=None, default=None: default,
         )

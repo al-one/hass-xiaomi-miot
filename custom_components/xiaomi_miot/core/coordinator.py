@@ -13,6 +13,8 @@ _LOGGER = logging.getLogger(__name__)
 class DataCoordinator(DataUpdateCoordinator):
     def __init__(self, device: 'Device', update_method, **kwargs):
         kwargs.setdefault('always_update', True)
+        # HassEntry wraps the HA config entry that owns this device.
+        kwargs.setdefault('config_entry', device.entry.entry)
 
         if callable(update_method):
             name = update_method.__name__
