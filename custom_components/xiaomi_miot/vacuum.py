@@ -19,6 +19,7 @@ from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError, TemplateError
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 from homeassistant.helpers.template import Template
+from jinja2 import TemplateSyntaxError, nodes as jinja_nodes
 
 from . import (
     DOMAIN,
@@ -88,7 +89,10 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
     _map_auto_waiter = None
     _map_tick_task = None
     _map_output = None
-    _room_map_action = None
+    _map_name_action = None
+    _map_name_action_params = None
+    _map_request_generation = 0
+    _map_requested_key = None
     _room_source = None
     _room_property = None
     _room_action = None
@@ -216,7 +220,10 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
         elif (clean_action_name or rooms_template) and self.custom_config('vacuum_map_type') == 'interim_file':
             map_name = self.custom_config('vacuum_map_name')
             if isinstance(map_name, str) and map_name.strip():
-                source = 'vacuum_map'
+                raw_map_action = self.custom_config('vacuum_map_name_action')
+                map_action_name, _ = self._parse_action_spec(raw_map_action)
+                if not raw_map_action or (map_action_name and self._find_spec_action(map_action_name) is not None):
+                    source = 'vacuum_map'
 
         self._room_source = source
         self._room_property = prop_name
@@ -353,22 +360,54 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
         )
         return results.get(prop.full_name)
 
-    def _room_map_id_mapping(self):
-        names = self.custom_config('vacuum_map_id_properties')
-        if names is None:
-            return {}
-        if isinstance(names, str):
-            names = [names]
-        if not isinstance(names, list):
+    def _extract_map_id_attr_names(self, tpl_str: str) -> list[str] | None:
+        try:
+            tree = Template(tpl_str, self.hass)._env.parse(tpl_str)
+        except TemplateSyntaxError:
             return None
+        names: list[str] = []
+
+        def visit(node) -> bool:
+            if (isinstance(node, jinja_nodes.Getitem)
+                    and isinstance(node.node, jinja_nodes.Name)
+                    and node.node.name == 'attrs'):
+                if isinstance(node.arg, jinja_nodes.Const) and isinstance(node.arg.value, str) and node.arg.value:
+                    names.append(node.arg.value)
+                    return True
+                return False
+            if (isinstance(node, jinja_nodes.Call)
+                    and isinstance(node.node, jinja_nodes.Getattr)
+                    and isinstance(node.node.node, jinja_nodes.Name)
+                    and node.node.node.name == 'attrs'
+                    and node.node.attr == 'get'):
+                if (not node.dyn_args and not node.dyn_kwargs and node.args
+                        and isinstance(node.args[0], jinja_nodes.Const)
+                        and isinstance(node.args[0].value, str) and node.args[0].value):
+                    names.append(node.args[0].value)
+                    return (all(visit(arg) for arg in node.args[1:])
+                            and all(visit(kw) for kw in node.kwargs))
+                return False
+            if isinstance(node, jinja_nodes.Name) and node.name == 'attrs':
+                return False
+            return all(visit(child) for child in node.iter_child_nodes())
+
+        return list(dict.fromkeys(names)) if visit(tree) else None
+
+    def _room_map_id_mapping(self):
+        config = self.custom_config('vacuum_map_id')
+        if not isinstance(config, str) or ('{{' not in config and '{%' not in config):
+            return {}
+        names = self._extract_map_id_attr_names(config)
+        if names is None:
+            return None
+        if not names:
+            return {}
         mapping = {}
         spec = getattr(self._miot_service, 'spec', None)
         services = list(spec.services.values()) if spec else []
         if self._miot_service and self._miot_service not in services:
             services.insert(0, self._miot_service)
         for name in names:
-            if not isinstance(name, str) or not name:
-                return None
             short = name.rsplit('.', 1)[-1]
             candidates = (short, short.replace('-', '_'), short.replace('_', '-'))
             prop = next(
@@ -384,13 +423,10 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
         config = self.custom_config('vacuum_map_id')
         if config is None:
             return None
-        props = getattr(self.device, 'props', None) or {}
         mapping = self._room_map_id_mapping()
         if mapping is None:
             return None
-        if isinstance(config, str) and ('{{' in config or '{%' in config) and 'attrs' in config and not mapping:
-            return None
-        attrs = {k: v for k, v in props.items() if not k.endswith('.error') and f'{k}.error' not in props}
+        attrs = {}
         if mapping:
             fresh = fresh_attrs
             if fresh is None:
@@ -509,33 +545,73 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
                 attrs[prop.full_name] = room_data
         return attrs
 
-    async def _async_resolve_room_map(self):
-        request = self._vacuum_map_request()
-        if request is None:
+    @staticmethod
+    def _extract_action_results(result) -> list:
+        out = result.get('out') if result else None
+        if not isinstance(out, list):
+            return []
+        items = []
+        for value in out:
+            if isinstance(value, dict) and 'piid' in value:
+                value = value.get('value')
+            items.append(MiotVacuumEntity._parse_maybe_json(value))
+        return items
+
+    async def _async_vacuum_map_request(self):
+        cloud = self.device.cloud
+        if cloud is None or not cloud.user_id or not self.device.did or self._map_name is None:
             return None
-        if self._room_map_action is None:
-            return None if self.custom_config('vacuum_room_map_action') else request
+        if self._map_name_action is None:
+            return None if self.custom_config('vacuum_map_name_action') else self._vacuum_map_request()
+        self._map_request_generation += 1
+        generation = self._map_request_generation
+        scope = vacuum_map_cloud_scope(cloud)
+        params = None
+        if self._map_name_action_params is not None:
+            props = getattr(self.device, 'props', None) or {}
+            attrs = {k: v for k, v in props.items() if not k.endswith('.error') and f'{k}.error' not in props}
+            params = self._render_room_param_items(self._map_name_action_params, {
+                'attrs': attrs,
+                'did': str(getattr(self.device, 'did', '') or ''),
+                'uid': str(getattr(cloud, 'user_id', '') or ''),
+            }, action=self._map_name_action)
+            if params is None:
+                if generation == self._map_request_generation:
+                    self._map_requested_key = None
+                return None
         try:
-            result = await self.async_call_action(self._room_map_action)
+            if params is not None:
+                result = await self.async_call_action(self._map_name_action, params)
+            else:
+                result = await self.async_call_action(self._map_name_action)
         except Exception as exc:
-            _LOGGER.debug('Vacuum room map action failed: %s', exc)
-            result = None
-        if self._vacuum_map_request() != request:
+            _LOGGER.debug('Vacuum map name action failed: %s', exc)
+            if generation == self._map_request_generation:
+                self._map_requested_key = None
             return None
-        name = self._extract_room_action_output(result) if result and result.is_success else None
-        if isinstance(name, str) and name.strip():
-            return request[0], name.strip(), *request[2:]
-        return None
+        if generation != self._map_request_generation:
+            return None
+        if (not result or getattr(result, 'code', None) != 0
+                or self.device.cloud is not cloud
+                or vacuum_map_cloud_scope(self.device.cloud) != scope):
+            self._map_requested_key = None
+            return None
+        key = self._vacuum_map_request(self._extract_action_results(result))
+        self._map_requested_key = key
+        return key
 
     async def _async_current_cloud_room_map_prefix(self):
-        key = await self._async_resolve_room_map()
+        key = await self._async_vacuum_map_request()
         if key is None:
             return None
         raw_map = await self._async_fetch_vacuum_map_object(key)
         cloud = self.device.cloud
         if cloud is not key[0] or vacuum_map_cloud_scope(cloud) != key[2:]:
             return None
-        if self._room_map_action is None and key != self._vacuum_map_request():
+        if self._map_name_action is None:
+            if key != self._vacuum_map_request():
+                return None
+        elif self._map_requested_key != key:
             return None
         if raw_map is MAP_FETCH_SKIPPED or raw_map is None:
             return None
@@ -553,7 +629,10 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
         if not self._room_source or Segment is None:
             return []
         if self._room_source == 'vacuum_map':
-            key = await self._async_resolve_room_map()
+            generation = self._map_request_generation
+            key = await self._async_vacuum_map_request()
+            if self._map_name_action is not None and self._map_request_generation != generation + 1:
+                return []
             if self._room_segments_key != key:
                 self._room_segments_cache = None
                 self._room_segments_key = key
@@ -561,12 +640,12 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
             if key is None:
                 return []
             raw_map = await self._async_fetch_vacuum_map_object(key)
-            if self._room_map_action is None:
+            if self._map_name_action is None:
                 current = key == self._vacuum_map_request()
             else:
                 cloud = self.device.cloud
-                current = (self._room_segments_key == key and cloud is key[0]
-                           and vacuum_map_cloud_scope(cloud) == key[2:])
+                current = (self._room_segments_key == key and self._map_requested_key == key
+                           and cloud is key[0] and vacuum_map_cloud_scope(cloud) == key[2:])
             if not current:
                 if self._room_segments_key == key:
                     self._room_segments_cache = None
@@ -777,10 +856,13 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
             return False
         self._map_name = Template(name, self.hass)
         self._map_output = Template(output, self.hass) if has_output else None
-        if name := self.custom_config('vacuum_room_map_action'):
-            self._room_map_action = self._find_spec_action(name)
-            if self._room_map_action is None:
-                _LOGGER.warning('vacuum_room_map_action not found in MIoT spec: %s', name)
+        raw_action = self.custom_config('vacuum_map_name_action')
+        action_name, action_params = self._parse_action_spec(raw_action)
+        self._map_name_action = self._find_spec_action(action_name) if action_name else None
+        self._map_name_action_params = action_params
+        if raw_action and self._map_name_action is None:
+            _LOGGER.warning('vacuum_map_name_action not found in MIoT spec: %s', action_name or raw_action)
+            return False
         if has_output:
             try:
                 value = self.custom_config('vacuum_map_interval', 10)
@@ -834,8 +916,15 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
             if self._map_source.users == 1 and not getattr(self.device, 'vacuum_map_coordinator', None):
                 self._map_source.clear()
             self._publish_vacuum_map(None)
-        elif not working and self._map_data is not None and self._map_data_key != self._vacuum_map_request():
-            self._publish_vacuum_map(None)
+        elif not working and self._map_data is not None:
+            if self._map_name_action is None:
+                stale = self._map_data_key != self._vacuum_map_request()
+            else:
+                cloud = self.device.cloud
+                stale = (self._map_data_key is None or cloud is not self._map_data_key[0]
+                         or vacuum_map_cloud_scope(cloud) != self._map_data_key[2:])
+            if stale:
+                self._publish_vacuum_map(None)
 
     @callback
     def _vacuum_map_tick(self, _now=None):
@@ -865,6 +954,8 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
         self._map_tick_task = None
         source = self._map_source
         self._map_source = None
+        self._map_request_generation += 1
+        self._map_requested_key = None
         self._map_epoch += 1
         self._map_data = None
         self._map_data_key = None
@@ -873,7 +964,7 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
             source.clear()
             self.device._vacuum_map_source = None
 
-    def _vacuum_map_request(self):
+    def _vacuum_map_request(self, action_results=()):
         cloud = self.device.cloud
         if cloud is None or not cloud.user_id or not self.device.did or self._map_name is None:
             return None
@@ -881,7 +972,10 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
         attrs = {k: v for k, v in props.items() if not k.endswith('.error') and f'{k}.error' not in props}
         try:
             name = self._map_name.async_render({
-                'attrs': attrs, 'uid': str(cloud.user_id or ''), 'did': str(self.device.did or ''),
+                'attrs': attrs,
+                'uid': str(cloud.user_id or ''),
+                'did': str(self.device.did or ''),
+                'action_results': list(action_results),
             }, parse_result=False).strip()
         except TemplateError:
             _LOGGER.debug('Vacuum map name template failed')
@@ -900,7 +994,13 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
             return (self._map_source is source and self.available and working
                     and self._map_epoch == epoch and self._map_auto_epoch == auto_epoch)
 
-        key = self._vacuum_map_request()
+        generation = self._map_request_generation
+        key = await self._async_vacuum_map_request()
+        if not can_publish():
+            return
+        if self._map_name_action is not None and (
+                self._map_request_generation != generation + 1 or self._map_requested_key != key):
+            return
         if self._map_data_key != key:
             self._publish_vacuum_map(None)
         if key is None:
@@ -908,8 +1008,15 @@ class MiotVacuumEntity(MiotEntity, StateVacuumEntity):
         obj = await self._async_fetch_vacuum_map_object(key)
         if obj is MAP_FETCH_SKIPPED or not can_publish():
             return
+        if self._map_name_action is not None and self._map_requested_key != key:
+            return
         result = None
-        if obj is not None and key == self._vacuum_map_request():
+        if self._map_name_action is None:
+            current = key == self._vacuum_map_request()
+        else:
+            cloud = self.device.cloud
+            current = cloud is key[0] and vacuum_map_cloud_scope(cloud) == key[2:]
+        if obj is not None and current:
             try:
                 data = self._map_output.async_render({'map_obj': obj})
                 if isinstance(data, dict) and data:

@@ -175,14 +175,14 @@ domain.your_entity_id_xxxx:
 `vacuum_map_id` binds a room to a map when using native area cleaning. It accepts a fixed
 integer or string (single-map devices only), or a Jinja template with `map_data` (the
 freshly downloaded map object) and `attrs` (device property values). A fixed value cannot
-detect a floor switch. For templates using `attrs`, list every required MIoT property by
-its full service/property name in `vacuum_map_id_properties`; these properties are read
-on demand when listing rooms and again before cleaning. If a required value is missing,
-room cleaning is rejected rather than using cached property values. For example:
+detect a floor switch. For templates using `attrs`, reference each required MIoT property
+by its full service/property name via `attrs["service.property"]` or
+`attrs.get("service.property")`; referenced properties are automatically detected and read
+on demand when listing rooms and again before cleaning. Dynamic `attrs` lookups or missing
+values reject room cleaning rather than using cached property values. For example:
 
 ```yaml
 vacuum_map_id: '{{ attrs["vacuum_map.current_map_id"] }}'
-vacuum_map_id_properties: vacuum_map.current_map_id
 ```
 
 For a cloud-map source, `vacuum_map_id: '{{ map_data.mapId }}'` reads the ID from the
