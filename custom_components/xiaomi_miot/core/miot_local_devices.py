@@ -890,6 +890,7 @@ MIOT_LOCAL_MODELS = [
     'xiaomi.hood.jyjss2',
     'xiaomi.hood.ymv5',
     'xiaomi.humidifier.3lite',
+    'xiaomi.humidifier.600ek',
     'xiaomi.humidifier.airmx',
     'xiaomi.humidifier.p1200',
     'xiaomi.humidifier.p3',
