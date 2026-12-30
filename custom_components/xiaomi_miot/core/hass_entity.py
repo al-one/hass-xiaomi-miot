@@ -2,7 +2,7 @@ import logging
 from typing import TYPE_CHECKING, Optional, Callable
 from functools import cached_property
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import Entity, EntityCategory
 from homeassistant.helpers.restore_state import ExtraStoredData, RestoredExtraData
@@ -26,6 +26,15 @@ class BasicEntity(Entity, CustomConfigHelper):
 
     def custom_config(self, key=None, default=None):
         return get_customize_via_entity(self, key, default)
+
+    @callback
+    def async_entity_id_changed(self, old_entity_id: str) -> None:
+        """Home Assistant 2026.11+: the entity_id was changed in place."""
+        super().async_entity_id_changed(old_entity_id)
+        entities = self.hass.data[DOMAIN].get('entities', {})
+        if entities.get(old_entity_id) is self:
+            del entities[old_entity_id]
+            entities[self.entity_id] = self
 
     def global_config(self, key=None, default=None):
         if not self.hass:
@@ -278,6 +287,8 @@ class XEntity(BasicEntity):
     async def async_added_to_hass(self) -> None:
         self.added = True
         self.hass.data[DOMAIN]['entities'][self.entity_id] = self
+        # Renaming the entity_id may remove and re-add this same object
+        self.device.add_listener(self.on_device_update)
 
         if call := getattr(self, 'async_get_last_extra_data', None):
             data: RestoredExtraData = await call()
