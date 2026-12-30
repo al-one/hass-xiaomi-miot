@@ -105,7 +105,7 @@ CUSTOM_TEMPLATES = {
                                   "'load_power': results[2] | default(0) | float | round(2),"
                                   "} }}",
     'micloud_statistics_power_cost': "{%- set dat = namespace(today=none,month=none,month_valid=true) %}"
-                                     "{%- set tim = now() %}"
+                                     "{%- set tim = power_cost_now | default(now()) %}"
                                      "{%- set stm = tim - timedelta(minutes=tim.minute,seconds=tim.second) %}"
                                      "{%- set tod = stm - timedelta(hours=tim.hour) %}"
                                      "{%- set stm = tod - timedelta(days=tim.day-1) %}"
