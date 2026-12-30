@@ -674,6 +674,8 @@ class MiotMediaPlayerEntity(MiotEntity, BaseMediaPlayerEntity):
 
 
 class MitvMediaPlayerEntity(MiotMediaPlayerEntity):
+    _mitv_probe_failed = False
+
     def __init__(self, config: dict, miot_service: MiotService):
         super().__init__(config, miot_service)
         self._host = self._config.get(CONF_HOST) or ''
@@ -833,6 +835,7 @@ class MitvMediaPlayerEntity(MiotMediaPlayerEntity):
             'controller',
             params=pms,
             timeout=MITV_POLL_TIMEOUT,
+            is_probe=True,
         )
 
     async def async_update_apps(self):
@@ -1042,6 +1045,9 @@ class MitvMediaPlayerEntity(MiotMediaPlayerEntity):
     async def async_request_mitv_api(self, path, **kwargs):
         timeout = kwargs.pop('timeout', MITV_API_TIMEOUT)
         params = kwargs.pop('params', None)
+        is_probe = kwargs.pop('is_probe', False)
+        # The probe runs on every poll: only warn when it starts failing
+        log_error = self.logger.debug if is_probe and self._mitv_probe_failed else self.logger.warning
         log_kwargs = {'timeout': timeout, 'params': params, **kwargs}
         if not self._host:
             if self._mitv_6095_state:
@@ -1060,8 +1066,11 @@ class MitvMediaPlayerEntity(MiotMediaPlayerEntity):
                 raw = await req.read()
             rdt = json.loads(raw or b'{}') or {}
             self.set_mitv_6095_state(True)
-            if 'success' not in rdt.get('msg', ''):
-                self.logger.warning('%s: Request mitv api error: %s', self.name_model, raw)
+            succeeded = 'success' in rdt.get('msg', '')
+            if not succeeded:
+                log_error('%s: Request mitv api error: %s', self.name_model, raw)
+            if is_probe:
+                self._mitv_probe_failed = not succeeded
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
             rdt = {}
             if self._mitv_6095_state:
@@ -1070,7 +1079,9 @@ class MitvMediaPlayerEntity(MiotMediaPlayerEntity):
             self.set_mitv_6095_state(False)
         except json.decoder.JSONDecodeError:
             rdt = {}
-            self.logger.warning('%s: Invalid response data: %s with %s', self.name_model, raw, log_kwargs)
+            log_error('%s: Invalid response data: %s with %s', self.name_model, raw, log_kwargs)
+            if is_probe:
+                self._mitv_probe_failed = True
         return rdt.get('data') or {}
 
 

@@ -339,3 +339,44 @@ async def test_mitv_state_is_not_forced_off_when_6095_is_reachable(hass):
     ent.device = SimpleNamespace(_local_state=False, data={"updater": "cloud"})
 
     assert ent.state == MediaPlayerState.IDLE
+
+
+def mitv_warnings(caplog):
+    return [r for r in caplog.records if r.name == "test.mitv" and r.levelno >= logging.WARNING]
+
+
+@pytest.mark.parametrize("standby_response", ["", "{}", '{"msg": "screen is off"}', "not-json"])
+async def test_mitv_probe_error_is_logged_once_until_it_recovers(hass, monkeypatch, caplog, standby_response):
+    """A TV in standby can keep answering on port 6095 without success (#3073)."""
+    ent = make_mitv_entity(hass)
+    session = FakeSession(response=FakeResponse(standby_response))
+    monkeypatch.setattr(media_player_module, "async_get_clientsession", lambda hass: session)
+
+    with caplog.at_level(logging.DEBUG, logger="test.mitv"):
+        for _ in range(3):
+            assert await ent.async_probe_mitv_screen() == {}
+        assert len(session.get_calls) == 3
+        assert len(mitv_warnings(caplog)) == 1
+        assert ent._mitv_6095_state is True
+
+        session.response = FakeResponse('{"msg": "success", "data": {"pkg": "com.example.app"}}')
+        assert await ent.async_probe_mitv_screen() == {"pkg": "com.example.app"}
+        assert len(mitv_warnings(caplog)) == 1
+
+        session.response = FakeResponse(standby_response)
+        await ent.async_probe_mitv_screen()
+        assert len(mitv_warnings(caplog)) == 2
+
+
+async def test_mitv_command_errors_are_always_logged(hass, monkeypatch, caplog):
+    ent = make_mitv_entity(hass)
+    session = FakeSession(response=FakeResponse("{}"))
+    monkeypatch.setattr(media_player_module, "async_get_clientsession", lambda hass: session)
+
+    with caplog.at_level(logging.WARNING, logger="test.mitv"):
+        await ent.async_probe_mitv_screen()
+        caplog.clear()
+        for _ in range(2):
+            await ent.async_request_mitv_api("controller", params={"action": "keyevent", "keycode": "home"})
+
+    assert len(mitv_warnings(caplog)) == 2
