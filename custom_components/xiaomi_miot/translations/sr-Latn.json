@@ -1,0 +1,612 @@
+{
+    "config": {
+        "flow_title": "Xiaomi Miot",
+        "step": {
+            "user": {
+                "title": "Izaberite radnju",
+                "data": {
+                    "action": "Radnja"
+                }
+            },
+            "token": {
+                "description": "Konfigurišite podatke o uređaju.",
+                "data": {
+                    "host": "Lokalna IP adresa",
+                    "token": "Token",
+                    "name": "Naziv uređaja",
+                    "scan_interval": "Interval ažuriranja stanja (sekunde)"
+                }
+            },
+            "cloud": {
+                "description": "Konfigurišite Xiaomi nalog u oblaku.\n{tip}",
+                "data": {
+                    "username": "ID Xiaomi naloga / e-pošta",
+                    "password": "Lozinka",
+                    "captcha": "Captcha",
+                    "verify_ticket": "Kôd za dvofaktorsku verifikaciju",
+                    "server_country": "Lokacija MiCloud servera",
+                    "conn_mode": "Način povezivanja sa uređajem",
+                    "trans_options": "Prevedi opise vrednosti svojstava",
+                    "filter_models": "Filtriraj uređaje po modelu/domu/WiFi mreži (napredno)"
+                }
+            },
+            "cloud_filter": {
+                "title": "Filtriranje uređaja iz oblaka",
+                "description": "Možete uključiti ili izuzeti uređaje da biste integrisali samo one koje želite.\n{tip}",
+                "data": {
+                    "filter_model": "Filtriranje po modelu uređaja",
+                    "model_list": "Lista modela uređaja",
+                    "filter_home_id": "Filtriranje po domu",
+                    "home_id_list": "Lista domova",
+                    "filter_ssid": "Filtriranje po WiFi SSID-u",
+                    "ssid_list": "Lista WiFi SSID-ova",
+                    "filter_bssid": "Filtriranje po WiFi BSSID-u",
+                    "bssid_list": "Lista WiFi BSSID-ova",
+                    "filter_did": "Filtriranje po uređaju",
+                    "did_list": "Lista uređaja",
+                    "home_ids": "Filtriranje po domu (ostavite prazno da biste sačuvali)"
+                },
+                "data_description": {
+                    "filter_did": "Ako u režimu izuzimanja ne označite nijednu opciju na listi, to je isto kao da su uključeni svi uređaji.",
+                    "home_ids": "Kada označite ovu opciju i pošaljete obrazac, vratićete se na trenutnu stranicu,\na lista uređaja će se osvežiti i filtrirati prema uređajima iz označenih domova."
+                }
+            },
+            "customizing": {
+                "title": "Prilagođavanje entiteta / uređaja",
+                "description": "{tip}",
+                "data": {
+                    "domain": "Izaberite domen entiteta",
+                    "entity": "Izaberite entitet",
+                    "model": "Izaberite model uređaja",
+                    "model_specified": "Navedeni model uređaja (opciono)",
+                    "only_main_entity": "Samo glavni (nadređeni) entiteti",
+                    "yaml_mode": "YAML režim",
+                    "yaml_customizes": "YAML kôd prilagođavanja",
+                    "reset_customizes": "Vrati podrazumevana prilagođavanja",
+                    "binary_sensor_attributes": "binary_sensor_attributes",
+                    "binary_sensor_properties": "binary_sensor_properties",
+                    "bind_sensor": "bind_sensor",
+                    "bind_xiaoai": "bind_xiaoai",
+                    "brightness_for_off": "brightness_for_off",
+                    "brightness_for_on": "brightness_for_on",
+                    "button_actions": "button_actions",
+                    "button_properties": "button_properties",
+                    "chunk_properties": "chunk_properties",
+                    "close_texts": "close_texts",
+                    "closed_position": "closed_position",
+                    "cloud_delay_update": "cloud_delay_update",
+                    "configuration_entities": "configuration_entities",
+                    "coord_type": "coord_type",
+                    "current_temp_property": "current_temp_property",
+                    "descriptions_for_on": "descriptions_for_on",
+                    "descriptions_for_off": "descriptions_for_off",
+                    "deviated_position": "deviated_position",
+                    "device_class": "device_class",
+                    "diagnostic_entities": "diagnostic_entities",
+                    "disable_preset_modes": "disable_preset_modes",
+                    "entity_category": "entity_category",
+                    "exclude_miot_properties": "exclude_miot_properties",
+                    "exclude_miot_services": "exclude_miot_services",
+                    "exclude_type": "exclude_type",
+                    "feeding_measure": "feeding_measure",
+                    "filter_home": "filter_home",
+                    "interval_seconds": "interval_seconds",
+                    "main_miot_services": "main_miot_services",
+                    "miot_did": "miot_did",
+                    "mitv_lan_host": "mitv_lan_host",
+                    "motion_stream_slice": "motion_stream_slice",
+                    "motion_timeout": "motion_timeout",
+                    "number_properties": "number_properties",
+                    "open_texts": "open_texts",
+                    "percentage_property": "percentage_property",
+                    "scanner_properties": "scanner_properties",
+                    "screenshot_compress": "screenshot_compress",
+                    "select_actions": "select_actions",
+                    "select_properties": "select_properties",
+                    "sensor_attributes": "sensor_attributes",
+                    "sensor_properties": "sensor_properties",
+                    "sources_via_apps": "sources_via_apps",
+                    "sources_via_keycodes": "sources_via_keycodes",
+                    "speed_property": "speed_property",
+                    "stat_power_cost_key": "stat_power_cost_key",
+                    "stat_power_cost_type": "stat_power_cost_type",
+                    "state_class": "state_class",
+                    "state_property": "state_property",
+                    "switch_properties": "switch_properties",
+                    "target_position_properties": "target_position_properties",
+                    "television_name": "television_name",
+                    "text_actions": "text_actions",
+                    "time_properties": "time_properties",
+                    "turn_on_hvac": "turn_on_hvac",
+                    "unit_of_measurement": "unit_of_measurement",
+                    "value_ratio": "value_ratio",
+                    "video_attribute": "video_attribute",
+                    "yeelight_smooth_off": "yeelight_smooth_off",
+                    "yeelight_smooth_on": "yeelight_smooth_on",
+                    "bool2selects": "Prilagodi opcije"
+                }
+            },
+            "reauth_password": {
+                "title": "Ponovna Xiaomi prijava — unesite lozinku naloga",
+                "description": "Prijavite se na Xiaomi da biste osvežili sačuvane podatke za prijavu. Postojeća konfiguracija ostaje ista.",
+                "data": {
+                    "password": "Lozinka"
+                }
+            },
+            "reauth_verify": {
+                "title": "Ponovna Xiaomi prijava — unesite verifikacioni kôd",
+                "description": "Unesite verifikacioni kôd koji je poslala ova integracija. Ostavite ovu stranicu otvorenu; ne tražite kôd u drugom pregledaču.\n{tip}",
+                "data": {
+                    "verify_ticket": "Verifikacioni kôd"
+                }
+            },
+            "reauth_captcha": {
+                "title": "Ponovna Xiaomi prijava — unesite captcha kôd",
+                "description": "Pročitajte captcha sliku i unesite znakove.\n\n![Captcha](data:image/jpeg;base64,{captcha_image})",
+                "data": {
+                    "captcha": "Captcha"
+                }
+            }
+        },
+        "error": {
+            "cannot_connect": "Xiaomi nije dostupan.",
+            "cannot_login": "Prijava na Xiaomi nalog nije uspela. Proverite podatke za prijavu. Ako prijava više puta ne uspe, pokušajte ponovo da se prijavite na zvaničnom Xiaomi veb-sajtu (mi.com) sa iste mreže.",
+            "cannot_reach": "Pristup Xiaomi API interfejsu nije moguć",
+            "tzinfo_error": "Izgleda da postoji problem sa vašim Hass okruženjem. Proverite podešavanje vremenske zone",
+            "none_devices": "Na ovom Xiaomi nalogu nema uređaja",
+            "need_verify": "Unesite verifikacioni kôd koji je poslala ova integracija. Ostavite ovu stranicu otvorenu; ne tražite kôd u drugom pregledaču.",
+            "invalid_auth": "Xiaomi je odbio podatke za prijavu.\n{tip}",
+            "need_captcha": "Potrebna je captcha.",
+            "save_failed": "Čuvanje osveženih podataka za prijavu nije uspelo. Pokušajte ponovo.",
+            "unknown": "Neočekivana greška.",
+            "cannot_send_verify": "Slanje verifikacionog kôda nije uspelo. Pokušajte ponovo kasnije.",
+            "verify_invalid": "Verifikacioni kôd je odbijen. Proverite kôd koji je poslala ova integracija.",
+            "need_identity_captcha": "Prvo rešite CAPTCHA sliku, a polje za kôd iz SMS-a/imejla ostavite prazno. Zatim će vam biti poslat verifikacioni kôd."
+        },
+        "abort": {
+            "config_saved": "Konfiguracija je sačuvana! [Prilagodi ponovo](/_my_redirect/config_flow_start?domain=xiaomi_miot).\n{tip}\n\nZa neke prilagođene opcije je možda potrebno [ponovo učitati integraciju](/developer-tools/yaml) da bi stupile na snagu.",
+            "already_configured": "Ovaj uređaj je već konfigurisan.",
+            "not_xiaomi_miio": "Ovaj uređaj ne podržava miio/miot protokol.",
+            "unsupported_sid": "Ponovna prijava nije podržana za ovaj nalog.",
+            "wrong_account": "Prijava ne odgovara konfigurisanom Xiaomi nalogu.",
+            "reauth_successful": "Xiaomi nalog je osvežen."
+        }
+    },
+    "options": {
+        "step": {
+            "user": {
+                "title": "Xiaomi Miot",
+                "description": "Konfigurišite podatke o uređaju.",
+                "data": {
+                    "host": "IP adresa uređaja",
+                    "token": "Token",
+                    "scan_interval": "Interval ažuriranja statusa (sekunde)",
+                    "miot_cloud": "Omogući miot oblak (prvo konfigurišite nalog u YAML-u)"
+                }
+            },
+            "cloud": {
+                "description": "Konfigurišite Xiaomi nalog u oblaku.\n{tip}",
+                "data": {
+                    "username": "ID Xiaomi naloga / e-pošta",
+                    "password": "Lozinka",
+                    "captcha": "Captcha",
+                    "verify_ticket": "Kôd za dvofaktorsku verifikaciju",
+                    "server_country": "Lokacija MiCloud servera",
+                    "conn_mode": "Način povezivanja sa uređajem",
+                    "renew_devices": "Prinudno osveži uređaje",
+                    "trans_options": "Prevedi opise vrednosti svojstava",
+                    "disable_message": "Onemogući Mihome senzor obaveštenja",
+                    "disable_scene_history": "Onemogući Mihome senzor istorije scena"
+                }
+            },
+            "cloud_filter": {
+                "title": "Filtriranje uređaja iz oblaka",
+                "description": "Možete uključiti ili izuzeti uređaje da biste integrisali samo one koje želite.\n{tip}",
+                "data": {
+                    "filter_model": "Filtriranje po modelu uređaja",
+                    "model_list": "Lista modela uređaja",
+                    "filter_home_id": "Filtriranje po domu",
+                    "home_id_list": "Lista domova",
+                    "filter_ssid": "Filtriranje po WiFi SSID-u",
+                    "ssid_list": "Lista WiFi SSID-ova",
+                    "filter_bssid": "Filtriranje po WiFi BSSID-u",
+                    "bssid_list": "Lista WiFi BSSID-ova",
+                    "filter_did": "Filtriranje po uređaju",
+                    "did_list": "Lista uređaja",
+                    "home_ids": "Filtriranje po domu (ostavite prazno da biste sačuvali)"
+                },
+                "data_description": {
+                    "filter_did": "Ako u režimu izuzimanja ne označite nijednu opciju na listi, to je isto kao da su uključeni svi uređaji.",
+                    "home_ids": "Kada označite ovu opciju i pošaljete obrazac, vratićete se na trenutnu stranicu,\na lista uređaja će se osvežiti i filtrirati prema uređajima iz označenih domova."
+                }
+            }
+        },
+        "error": {
+            "cannot_connect": "Povezivanje sa uređajem nije uspelo",
+            "cannot_login": "Prijava na Xiaomi nalog nije uspela. Proverite podatke za prijavu. Ako prijava više puta ne uspe, pokušajte ponovo da se prijavite na zvaničnom Xiaomi veb-sajtu (mi.com) sa iste mreže.",
+            "cannot_reach": "Pristup Xiaomi API interfejsu nije moguć",
+            "tzinfo_error": "Izgleda da postoji problem sa vašim Hass okruženjem. Proverite podešavanje vremenske zone",
+            "none_devices": "Na ovom Xiaomi nalogu nema uređaja",
+            "need_verify": "Unesite verifikacioni kôd koji je poslala ova integracija. Ostavite ovu stranicu otvorenu; ne tražite kôd u drugom pregledaču.",
+            "cannot_send_verify": "Slanje verifikacionog kôda nije uspelo. Pokušajte ponovo kasnije.",
+            "verify_invalid": "Verifikacioni kôd je odbijen. Proverite kôd koji je poslala ova integracija.",
+            "need_identity_captcha": "Prvo rešite CAPTCHA sliku, a polje za kôd iz SMS-a/imejla ostavite prazno. Zatim će vam biti poslat verifikacioni kôd."
+        },
+        "abort": {
+            "show_customizes": "Dodajte novu integraciju da biste izmenili prilagođavanje.\n{link}\n{tip}"
+        }
+    },
+    "system_health": {
+        "info": {
+            "component_version": "Verzija prilagođene komponente",
+            "can_reach_server": "Pristup Xiaomi API serveru",
+            "can_reach_spec": "Pristup MIoT-Spec serveru",
+            "logged_accounts": "Broj prijavljenih naloga",
+            "total_devices": "Ukupan broj MiHome uređaja"
+        }
+    },
+    "entity": {
+        "button": {
+            "info": {
+                "name": "Informacije"
+            }
+        },
+        "sensor": {
+            "clean_area": {
+                "name": "Očišćena površina"
+            },
+            "clean_time": {
+                "name": "Vreme čišćenja"
+            },
+            "power_cost_today": {
+                "name": "Energija danas"
+            },
+            "power_cost_month": {
+                "name": "Energija ovog meseca"
+            },
+            "power_cost_today_2": {
+                "name": "Energija danas"
+            },
+            "power_cost_month_2": {
+                "name": "Energija ovog meseca"
+            },
+            "props-clean_area": {
+                "name": "Očišćena površina"
+            },
+            "props-clean_time": {
+                "name": "Vreme čišćenja"
+            },
+            "lock": {
+                "state": {
+                    "bluetooth": "Bluetooth",
+                    "password": "Lozinka",
+                    "biological": "Biometrija",
+                    "key": "Ključ",
+                    "turntable": "Okretno dugme",
+                    "nfc": "NFC",
+                    "one_time_password": "Jednokratna lozinka",
+                    "two_step_verification": "Verifikacija u dva koraka",
+                    "coercion": "Otključavanje pod prinudom",
+                    "homekit": "Homekit",
+                    "manual": "Ručno",
+                    "automatic": "Automatski"
+                }
+            },
+            "lock_action": {
+                "state": {
+                    "outside_unlock": "Otključavanje spolja",
+                    "lock": "Zaključavanje",
+                    "anti_lock_on": "Uključeno dodatno zaključavanje",
+                    "anti_lock_off": "Isključeno dodatno zaključavanje",
+                    "inside_unlock": "Otključavanje iznutra",
+                    "lock_inside": "Zaključavanje iznutra",
+                    "child_lock_on": "Uključena zaštita za decu",
+                    "child_lock_off": "Isključena zaštita za decu",
+                    "lock_outside": "Zaključavanje spolja"
+                }
+            },
+            "door_state": {
+                "state": {
+                    "open": "Otvoreno",
+                    "close": "Zatvoreno",
+                    "close_timeout": "Isteklo vreme za zatvaranje",
+                    "knock": "Kucanje",
+                    "breaking": "Provala",
+                    "stuck": "Zaglavljeno"
+                }
+            }
+        },
+        "binary_sensor": {
+            "pet_drinking_fountain-water_shortage_status": {
+                "name": "Nedostatak vode"
+            },
+            "pet_drinking_fountain-fault": {
+                "name": "Kvar"
+            }
+        },
+        "switch": {
+            "no_disturb-no_disturb": {
+                "name": "Ne uznemiravaj"
+            },
+            "physical_controls_locked-physical_controls_locked": {
+                "name": "Zaštita za decu"
+            }
+        },
+        "select": {
+            "pet_drinking_fountain-mode": {
+                "name": "Režim vode"
+            }
+        },
+        "number": {
+            "pet_drinking_fountain-out_water_interval": {
+                "name": "Interval vode"
+            }
+        },
+        "climate": {
+            "air_conditioner": {
+                "state_attributes": {
+                    "fan_mode": {
+                        "state": {
+                            "auto": "Automatski",
+                            "low": "Nisko",
+                            "medium": "Srednje",
+                            "middle": "Srednje",
+                            "high": "Visoko",
+                            "quiet": "Tiho",
+                            "turbo": "Turbo",
+                            "level1": "Nivo 1",
+                            "level2": "Nivo 2",
+                            "level3": "Nivo 3",
+                            "level4": "Nivo 4",
+                            "level5": "Nivo 5",
+                            "level6": "Nivo 6",
+                            "level7": "Nivo 7"
+                        }
+                    },
+                    "swing_mode": {
+                        "state": {
+                            "off": "Isključeno",
+                            "vertical": "Vertikalno",
+                            "horizontal": "Horizontalno",
+                            "both": "Oba"
+                        }
+                    }
+                }
+            }
+        }
+    },
+    "services": {
+        "send_command": {
+            "name": "Pošalji komandu",
+            "description": "Šalje miio komandu",
+            "fields": {
+                "entity_id": {
+                    "name": "ID entiteta",
+                    "description": ""
+                },
+                "method": {
+                    "name": "Metod",
+                    "description": ""
+                },
+                "params": {
+                    "name": "Parametri",
+                    "description": ""
+                }
+            }
+        },
+        "get_properties": {
+            "name": "Preuzmi svojstva",
+            "description": "Preuzima miot svojstva",
+            "fields": {
+                "entity_id": {
+                    "name": "ID entiteta",
+                    "description": ""
+                },
+                "mapping": {
+                    "name": "Mapiranje",
+                    "description": ""
+                },
+                "update_entity": {
+                    "name": "Ažuriraj entitet",
+                    "description": ""
+                }
+            }
+        },
+        "set_property": {
+            "name": "Postavi svojstvo",
+            "description": "Postavlja miot svojstvo",
+            "fields": {
+                "entity_id": {
+                    "name": "ID entiteta",
+                    "description": ""
+                },
+                "field": {
+                    "name": "Polje",
+                    "description": ""
+                },
+                "value": {
+                    "name": "Vrednost",
+                    "description": ""
+                }
+            }
+        },
+        "set_miot_property": {
+            "name": "Postavi miot svojstvo",
+            "description": "Postavlja miot svojstvo pomoću siid/piid",
+            "fields": {
+                "entity_id": {
+                    "name": "ID entiteta",
+                    "description": ""
+                },
+                "siid": {
+                    "name": "",
+                    "description": ""
+                },
+                "piid": {
+                    "name": "",
+                    "description": ""
+                },
+                "value": {
+                    "name": "",
+                    "description": ""
+                }
+            }
+        },
+        "call_action": {
+            "name": "Pozovi radnju",
+            "description": "Poziva miot radnju",
+            "fields": {
+                "entity_id": {
+                    "name": "ID entiteta",
+                    "description": ""
+                },
+                "siid": {
+                    "name": "",
+                    "description": ""
+                },
+                "aiid": {
+                    "name": "",
+                    "description": ""
+                },
+                "params": {
+                    "name": "",
+                    "description": ""
+                }
+            }
+        },
+        "intelligent_speaker": {
+            "name": "Pametni zvučnik",
+            "description": "Pametni zvučnik za XiaoAi",
+            "fields": {
+                "entity_id": {
+                    "name": "ID entiteta",
+                    "description": "ID XiaoAi entiteta"
+                },
+                "text": {
+                    "name": "Tekst",
+                    "description": ""
+                },
+                "execute": {
+                    "name": "Izvrši",
+                    "description": ""
+                },
+                "silent": {
+                    "name": "Nečujno",
+                    "description": ""
+                }
+            }
+        },
+        "xiaoai_wakeup": {
+            "name": "Buđenje XiaoAi",
+            "description": "Budi XiaoAi zvučnik",
+            "fields": {
+                "entity_id": {
+                    "name": "ID entiteta",
+                    "description": "ID XiaoAi entiteta"
+                },
+                "text": {
+                    "name": "Tekst",
+                    "description": ""
+                }
+            }
+        },
+        "get_device_data": {
+            "name": "Preuzmi podatke uređaja",
+            "description": "Preuzima podatke Xiaomi uređaja iz oblaka",
+            "fields": {
+                "entity_id": {
+                    "name": "ID entiteta",
+                    "description": ""
+                },
+                "type": {
+                    "name": "Vrsta",
+                    "description": ""
+                },
+                "key": {
+                    "name": "Ključ",
+                    "description": ""
+                },
+                "time_start": {
+                    "name": "Vreme početka",
+                    "description": ""
+                },
+                "time_end": {
+                    "name": "Vreme završetka",
+                    "description": ""
+                },
+                "limit": {
+                    "name": "Ograničenje",
+                    "description": ""
+                },
+                "group": {
+                    "name": "Grupa",
+                    "description": ""
+                }
+            }
+        },
+        "renew_devices": {
+            "name": "Osveži uređaje",
+            "description": "Osvežava keširane Xiaomi uređaje",
+            "fields": {
+                "username": {
+                    "name": "Korisničko ime",
+                    "description": ""
+                }
+            }
+        },
+        "get_token": {
+            "name": "Preuzmi token",
+            "description": "Preuzima token Xiaomi uređaja",
+            "fields": {
+                "name": {
+                    "name": "Naziv",
+                    "description": ""
+                }
+            }
+        },
+        "get_bindkey": {
+            "name": "Preuzmi bindkey",
+            "description": "Preuzima bindkey za BLE uređaj",
+            "fields": {
+                "entity_id": {
+                    "name": "ID entiteta",
+                    "description": ""
+                },
+                "did": {
+                    "name": "DID",
+                    "description": ""
+                }
+            }
+        },
+        "request_xiaomi_api": {
+            "name": "Pošalji zahtev Xiaomi API-ju",
+            "description": "Pošalji zahtev Xiaomi API-ju",
+            "fields": {
+                "entity_id": {
+                    "name": "ID entiteta",
+                    "description": ""
+                },
+                "api": {
+                    "name": "API",
+                    "description": ""
+                },
+                "data": {
+                    "name": "Podaci",
+                    "description": ""
+                },
+                "method": {
+                    "name": "Metod",
+                    "description": ""
+                },
+                "crypt": {
+                    "name": "Šifrovanje",
+                    "description": ""
+                },
+                "sid": {
+                    "name": "",
+                    "description": ""
+                }
+            }
+        }
+    }
+}
