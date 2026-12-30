@@ -241,7 +241,10 @@ class XEntity(BasicEntity):
             self.set_state(data)
             state_change = True
             for key in keys:
-                if conv := self.device.find_converter(key):
+                conv = self.device.find_converter(key)
+                # InfoConv attributes already are the info data; adding `info` would
+                # make the next comparison above never match and write every poll.
+                if conv and not isinstance(conv, InfoConv):
                     self._attr_extra_state_attributes[conv.attr] = self.device.props.get(conv.attr)
 
         elif not only_info and not isinstance(self.conv, InfoConv):
