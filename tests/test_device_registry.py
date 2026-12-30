@@ -375,6 +375,7 @@ async def test_linked_device_continuous_disable_enable(hass, load_miot_spec, dis
         original_converters = tuple(device.converters)
         original_identifiers = registered.identifiers
         assert device.coordinators and device.main_coordinators
+        assert all(coo.config_entry is entry for coo in device.coordinators)
 
         async def advance(seconds):
             async_fire_time_changed(hass, dt.utcnow() + timedelta(seconds=seconds))
