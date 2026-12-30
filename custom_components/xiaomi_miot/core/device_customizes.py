@@ -2440,6 +2440,13 @@ DEVICE_CUSTOMIZES = {
             {'interval': 21, 'props': 'status,left_time'},
         ],
     },
+    'xiaomi.humidifier.600ek': {
+        'button_actions': 'loop_mode,start_self_clean,stop_self_clean',
+        'select_properties': 'screen.brightness',
+        'sensor_properties': 'fault,air_dry_remain_time,self_clean,clean_left_time,delay_remain_time,filter_clean',
+        'switch_properties': 'overwet_protect,screen.on,delay',
+        'number_properties': 'delay_time',
+    },
     'xiaomi.humidifier.airmx': {
         'button_actions': 'toggle,reset_filter_life',
         'sensor_properties': 'water_level,air_dry_remain_time,remain_time,filter_life_level',
