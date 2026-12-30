@@ -291,7 +291,7 @@ class ClimateEntity(XEntity, BaseClimateEntity):
             val = self._conv_power.value_from_dict(data)
             if val is not None:
                 self._attr_is_on = val
-            if val in [False, 0]:
+            if self._attr_is_on in [False, 0]:
                 self._attr_hvac_mode = HVACMode.OFF
                 self._attr_hvac_action = HVACAction.OFF
                 self._attr_preset_mode = None
