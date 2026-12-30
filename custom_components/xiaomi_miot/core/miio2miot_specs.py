@@ -1843,7 +1843,14 @@ MIIO_TO_MIOT_SPECS = {
     'viomi.waterheater.u11': 'viomi.waterheater.u7',
     'viomi.waterheater.u12': 'viomi.waterheater.u7',
 
+    # MA6 carries the shared mapping. Only MA1 has a verified clean response.
     'xiaomi.aircondition.ma1': {
+        'extend_model': 'xiaomi.aircondition.ma6',
+        'miio_specs': {
+            'prop.9.1': {'prop': 'clean'},
+        },
+    },
+    'xiaomi.aircondition.ma6': {
         'chunk_properties': 1,
         'miio_specs': {
             'prop.2.1': {
@@ -1901,13 +1908,13 @@ MIIO_TO_MIOT_SPECS = {
         },
     },
     'xiaomi.aircondition.ma2': {
-        'extend_model': 'xiaomi.aircondition.ma1',
+        'extend_model': 'xiaomi.aircondition.ma6',
         'miio_specs': {
             'prop.3.3': {},
         },
     },
     'xiaomi.aircondition.ma4': {
-        'extend_model': 'xiaomi.aircondition.ma1',
+        'extend_model': 'xiaomi.aircondition.ma6',
         'miio_specs': {
             'prop.3.3': {
                 'prop': 'swingh',
@@ -1918,8 +1925,7 @@ MIIO_TO_MIOT_SPECS = {
         },
     },
     'xiaomi.aircondition.ma5': 'xiaomi.aircondition.ma4',
-    'xiaomi.aircondition.ma6': 'xiaomi.aircondition.ma1',
-    'xiaomi.aircondition.ma9': 'xiaomi.aircondition.ma1',
+    'xiaomi.aircondition.ma9': 'xiaomi.aircondition.ma6',
 
     'xjx.toilet.pro': {
         'miio_specs': {
