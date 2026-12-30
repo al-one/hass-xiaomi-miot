@@ -376,7 +376,7 @@ class MiotCloud(micloud.MiCloud):
         except (TypeError, ValueError) as exc:
             rdt = None
             err = exc
-        code = rdt.get('code') if rdt else None
+        code = rdt.get('code') if isinstance(rdt, dict) else None
         if code == 3:
             self._logout()
             _LOGGER.warning('Unauthorized while request to %s, response: %s, logged out.', api, rsp)
