@@ -784,15 +784,26 @@ class XiaoaiConversationSensor(MiCoordinatorEntity, BaseSensorSubEntity):
         }
         try:
             res = await mic.async_request_api(api, data=dat, method='GET', cookies=cks) or {}
-            rdt = res.get('data', {})
+            if not isinstance(res, dict):
+                res = {}
+            rdt = res.get('data') or {}
+            if isinstance(rdt, (str, bytes, bytearray)):
+                rdt = json.loads(rdt) if rdt.strip() else {}
             if not isinstance(rdt, dict):
-                rdt = json.loads(rdt) or {}
-        except (TypeError, ValueError, Exception) as exc:
-            rdt = {}
-            _LOGGER.warning(
-                '%s: Got exception while fetch xiaoai conversation: %s',
+                rdt = {}
+        except Exception as exc:
+            # The cloud endpoint occasionally answers `{"data": null}`, or with
+            # non-JSON / 401 bodies. That means "no record this round", not a
+            # failure worth a WARNING on every poll.
+            _LOGGER.debug(
+                '%s: fetch xiaoai conversation skipped: %s',
                 self.name_model, [aid, exc],
             )
+            return
+        if not rdt or not rdt.get('records'):
+            # No record this round: keep the previously published state and
+            # attributes instead of overwriting them with empty values.
+            return
         mls = rdt.get('records') or []
         msg = mls.pop(0) if mls else {}
         self.conversation = msg
