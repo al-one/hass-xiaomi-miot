@@ -740,6 +740,7 @@ DEVICE_CUSTOMIZES = {
     },
     'deerma.humidifier.jsq': {
         'chunk_properties': 1,
+        'binary_sensor_properties': 'water_status,tank_status',
     },
     'deerma.humidifier.jsq2w': {
         'exclude_miot_services': None,
