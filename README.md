@@ -19,6 +19,21 @@ This component uses the **miot** protocol to automatically integrate Xiaomi devi
 ## Installation
 
 #### Method 1: [HACS](https://hacs.xyz)
+
+##### Home Assistant 2026.11 or higher
+
+If you are on Home Assistant 2026.11 or higher, then you don't need HACS - it was replaced with the Marketplace.
+
+1. Open **Settings** in the sidebar
+2. Click **Marketplace**
+3. Click **Browse** _(in the top)_
+4. Search for **Xiaomi Miot**
+5. Click **Xiaomi Miot**
+6. Click **Install**
+7. If you have a repair pending, then apply it. You _might_ have to restart Home Assistant in order to resolve it.
+
+##### Home Assistant 2026.10 or below
+
 - First installation
     > HACS > Integrations > ➕ EXPLORE & DOWNLOAD REPOSITORIES > [`Xiaomi Miot`](https://my.home-assistant.io/redirect/hacs_repository/?owner=al-one&repository=hass-xiaomi-miot) > DOWNLOAD THIS REPOSITORY
 - Update component
