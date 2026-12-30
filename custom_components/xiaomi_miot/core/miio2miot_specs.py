@@ -1,4 +1,7 @@
 import logging
+from homeassistant.exceptions import HomeAssistantError
+
+from .converters import MiotSelfCleanConv
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -9,6 +12,26 @@ def set_callback_via_param_index(index=0):
             props[prop] = params[index]
         _LOGGER.debug('New miio props after setting %s(%s): %s', prop, params, props)
     return cbk
+
+
+async def check_self_clean(device, value):
+    # Check current stop permission even when the previous poll allowed stopping.
+    if value not in (True, False):
+        raise HomeAssistantError('Self-clean expects an on/off value')
+    result = await device.async_send('get_prop', ['clean'])
+    status = MiotSelfCleanConv.parse(result[0]) if isinstance(result, list) and len(result) == 1 else None
+    if not status:
+        raise HomeAssistantError('Cannot read self-clean status')
+    active, percent, _, stop = status
+    if active and percent == 100 and value:
+        raise HomeAssistantError('Wait for self-clean to return to idle')
+    if value == (active and percent != 100):
+        return False
+    if value and await device.async_send('get_prop', ['power']) != [0]:
+        raise HomeAssistantError('Turn off the air conditioner before starting self-clean')
+    if not value and active and not stop:
+        raise HomeAssistantError('Self-clean cannot be stopped during this stage')
+    return True
 
 
 MIIO_TO_MIOT_SPECS = {
@@ -1843,7 +1866,19 @@ MIIO_TO_MIOT_SPECS = {
     'viomi.waterheater.u11': 'viomi.waterheater.u7',
     'viomi.waterheater.u12': 'viomi.waterheater.u7',
 
+    # MA6 carries the shared mapping. Only MA1 has a verified clean response.
     'xiaomi.aircondition.ma1': {
+        'extend_model': 'xiaomi.aircondition.ma6',
+        'miio_specs': {
+            'prop.9.1': {
+                'prop': 'clean',
+                'setter': True,
+                'set_template': '{{ [value|int] }}',
+                'set_check': check_self_clean,
+            },
+        },
+    },
+    'xiaomi.aircondition.ma6': {
         'chunk_properties': 1,
         'miio_specs': {
             'prop.2.1': {
@@ -1901,13 +1936,13 @@ MIIO_TO_MIOT_SPECS = {
         },
     },
     'xiaomi.aircondition.ma2': {
-        'extend_model': 'xiaomi.aircondition.ma1',
+        'extend_model': 'xiaomi.aircondition.ma6',
         'miio_specs': {
             'prop.3.3': {},
         },
     },
     'xiaomi.aircondition.ma4': {
-        'extend_model': 'xiaomi.aircondition.ma1',
+        'extend_model': 'xiaomi.aircondition.ma6',
         'miio_specs': {
             'prop.3.3': {
                 'prop': 'swingh',
@@ -1918,8 +1953,7 @@ MIIO_TO_MIOT_SPECS = {
         },
     },
     'xiaomi.aircondition.ma5': 'xiaomi.aircondition.ma4',
-    'xiaomi.aircondition.ma6': 'xiaomi.aircondition.ma1',
-    'xiaomi.aircondition.ma9': 'xiaomi.aircondition.ma1',
+    'xiaomi.aircondition.ma9': 'xiaomi.aircondition.ma6',
 
     'xjx.toilet.pro': {
         'miio_specs': {

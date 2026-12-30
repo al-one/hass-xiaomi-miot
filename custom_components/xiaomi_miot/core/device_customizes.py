@@ -2124,6 +2124,10 @@ DEVICE_CUSTOMIZES = {
     'xiaomi.aircondition.m28': ENERGY_AC_2001,
     'xiaomi.aircondition.ma1': {
         'miot_type': 'urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-ma1:4',
+        'append_converters': [{
+            'services': ['maintenance'],
+            'converters': [{'props': ['clean'], 'domain': 'switch', 'class': MiotSelfCleanConv}],
+        }],
     },
     'xiaomi.aircondition.ma2': {
         'miot_type': 'urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-ma2:3',
