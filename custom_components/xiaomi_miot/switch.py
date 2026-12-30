@@ -40,6 +40,9 @@ class SwitchEntity(XEntity, BaseEntity, RestoreEntity):
 
     def set_state(self, data: dict):
         val = self.conv.value_from_dict(data)
+        if decode := self.conv.option.get('switch_state'):
+            self._attr_is_on = decode(val, self._attr_extra_state_attributes)
+            return
         if val is None:
             return
         self._attr_is_on = bool(val)

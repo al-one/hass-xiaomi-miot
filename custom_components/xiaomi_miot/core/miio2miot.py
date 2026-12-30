@@ -13,6 +13,7 @@ from .templates import template
 from .miot_spec import (MiotSpec, MiotProperty, MiotAction)
 from .miio2miot_specs import MIIO_TO_MIOT_SPECS
 import homeassistant.helpers.config_validation as cv
+from homeassistant.exceptions import HomeAssistantError
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -214,8 +215,16 @@ class Miio2MiotHelper:
             _LOGGER.warning('%s: Set miio prop via miot failed: %s', self.model, [key, setter, cfg])
             return None
         _LOGGER.info('%s: Set miio prop via miot: %s', self.model, [key, setter, pms])
-        ret = await device.async_send(setter, pms) or ['']
+        check = cfg.get('set_check')
+        if check and not await check(device, value):
+            # The device already reports the requested state.
+            return {'code': 0, 'siid': siid, 'piid': piid}
+        # A guarded write must be checked again before retrying.
+        kwargs = {'tries': 1} if check else {}
+        ret = await device.async_send(setter, pms, **kwargs) or ['']
         iok = ret == ['ok']
+        if check and not iok:
+            raise HomeAssistantError(f'Device did not acknowledge {setter}')
         if self.config.get('ignore_result'):
             iok = ret or isinstance(ret, list)
         cbk = cfg.get('set_callback')

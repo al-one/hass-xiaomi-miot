@@ -1,7 +1,8 @@
 import json
 from typing import TYPE_CHECKING, Any
 from dataclasses import dataclass
-from homeassistant.util import color, percentage
+from datetime import timedelta
+from homeassistant.util import color, dt as dt_util, percentage
 
 if TYPE_CHECKING:
     from .device import Device
@@ -198,6 +199,50 @@ class MiotSwitchConv(MiotServiceConv):
         if not self.main_props:
             self.main_props = ['on', 'switch']
         super().__post_init__()
+
+class MiotSelfCleanConv(MiotPropConv):
+    """Air conditioner clean status is running, percent, phase, stoppable."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.with_option(local_only=True, name='Self-clean', icon='mdi:air-filter', switch_state=self.switch_state)
+
+    @staticmethod
+    def parse(value):
+        try:
+            active, percent, stage, stop = map(int, value.split(','))
+        except (AttributeError, TypeError, ValueError):
+            return None
+        if active not in (0, 1) or stop not in (0, 1) or not -1 <= percent <= 100:
+            return None
+        return bool(active), percent, stage, bool(stop)
+
+    @classmethod
+    def switch_state(cls, value, attrs):
+        # Acknowledged writes and restored states carry only a boolean until the next poll.
+        if isinstance(value, bool):
+            if not value or attrs.get('stage') in (None, 'idle', 'completed'):
+                attrs.update(stage='unknown' if value else 'idle', progress=None, can_stop=False, estimated_finish=None)
+            return value
+        if not (status := cls.parse(value)):
+            attrs.clear()
+            return None
+        active, percent, stage, stop = status
+        running = active and percent != 100
+        phase = 'completed' if percent == 100 else 'idle'
+        eta = None
+        if running:
+            phase = {1: 'condensing', 2: 'freezing', 3: 'defrosting', 4: 'drying'}.get(stage, 'unknown')
+            if percent >= 0:
+                # Xiaomi Home estimates 30 minutes. Keep the estimate stable between progress reports.
+                if attrs.get('progress') == percent and attrs.get('estimated_finish'):
+                    eta = attrs['estimated_finish']
+                else:
+                    remaining = timedelta(minutes=30) * (100 - percent) / 100
+                    eta = (dt_util.now() + remaining).isoformat(timespec='seconds')
+        attrs.update(stage=phase, progress=percent if percent >= 0 else None,
+                     can_stop=running and stop, estimated_finish=eta)
+        return running
 
 @dataclass
 class MiotLightConv(MiotSwitchConv):

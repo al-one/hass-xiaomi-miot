@@ -8,7 +8,7 @@ from datetime import timedelta
 from functools import cached_property
 import aiohttp
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import TemplateError
+from homeassistant.exceptions import HomeAssistantError, TemplateError
 from homeassistant.const import CONF_HOST, CONF_TOKEN, CONF_MODEL, CONF_USERNAME, EntityCategory
 from homeassistant.util import dt
 from homeassistant.components import persistent_notification
@@ -751,6 +751,8 @@ class Device(CustomConfigHelper):
         for conv in self.converters:
             if conv.domain != domain:
                 continue
+            if conv.option.get('local_only') and (not self.use_local or conv.attr not in self.miot_mapping()):
+                continue
             unique = f'{domain}.{convert_unique_id(conv)}'
             entity = self.entities.get(unique)
             if entity:
@@ -1378,6 +1380,12 @@ class Device(CustomConfigHelper):
         cloud_params = []
         cloud_write = not self.local_only and self.cloud and self.custom_config_bool('miot_cloud_write')
         if not self.local_only and (self._local_state is False or self.use_cloud or cloud_write):
+            # A local write guard cannot be enforced by cloud fallback.
+            if self.miio2miot and any(
+                self.miio2miot.specs.get(MiotSpec.unique_prop(p), {}).get('set_check')
+                for p in params
+            ):
+                raise HomeAssistantError('This command requires a local connection')
             cloud_params = params
         elif self.miio2miot:
             for param in params:
