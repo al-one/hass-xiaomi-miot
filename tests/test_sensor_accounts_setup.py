@@ -8,7 +8,11 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from aiohttp import ClientConnectionError
+import pytest
+from homeassistant.config_entries import ConfigEntryState, current_entry
 from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.xiaomi_miot import DOMAIN, init_integration_data
 from custom_components.xiaomi_miot import sensor as sensor_module
@@ -37,7 +41,7 @@ class _DummySceneHistorySensor:
 
     def __init__(self, *args, **kwargs):
         self.coordinator = SimpleNamespace(
-            async_config_entry_first_refresh=AsyncMock()
+            async_refresh=AsyncMock()
         )
         _DummySceneHistorySensor.created.append(self)
 
@@ -119,7 +123,7 @@ async def test_concurrent_account_setup_adds_one_message_sensor(hass):
         def __init__(self, hass, cloud):
             self._attr_unique_id = f"xiaomi_miot-mihome-message-{cloud.account_key}"
             self.coordinator = SimpleNamespace(
-                async_config_entry_first_refresh=self._first_refresh
+                async_refresh=self._first_refresh
             )
 
         async def _first_refresh(self):
@@ -176,7 +180,7 @@ async def test_same_user_in_two_regions_gets_two_message_sensors(hass):
             self._attr_unique_id = f"xiaomi_miot-mihome-message-{cloud.account_key}"
             self.entity_id = sensor_module._message_entity_id(cloud)
             self.coordinator = SimpleNamespace(
-                async_config_entry_first_refresh=AsyncMock()
+                async_refresh=AsyncMock()
             )
 
     def make_adder():
@@ -232,7 +236,7 @@ async def test_non_cn_legacy_message_entity_is_renamed(hass):
         def __init__(self, hass, cloud):
             self._attr_unique_id = f"xiaomi_miot-mihome-message-{cloud.account_key}"
             self.coordinator = SimpleNamespace(
-                async_config_entry_first_refresh=AsyncMock()
+                async_refresh=AsyncMock()
             )
 
     cloud = _fake_cloud(user_id, "sg")
@@ -271,7 +275,7 @@ async def test_cn_legacy_message_entity_keeps_entity_id(hass):
         def __init__(self, hass, cloud):
             self._attr_unique_id = f"xiaomi_miot-mihome-message-{cloud.account_key}"
             self.coordinator = SimpleNamespace(
-                async_config_entry_first_refresh=AsyncMock()
+                async_refresh=AsyncMock()
             )
 
     cloud = _fake_cloud(user_id, "cn")
@@ -291,3 +295,37 @@ async def test_cn_legacy_message_entity_keeps_entity_id(hass):
     assert ent_reg.async_get_entity_id(
         "sensor", DOMAIN, f"xiaomi_miot-mihome-message-{user_id}-cn"
     ) == legacy.entity_id
+
+
+@pytest.mark.parametrize("failed", ["messenger", "scene_history_1"])
+async def test_first_refresh_failure_does_not_block_sensors(hass, failed):
+    """A failed account sensor can retry without reloading the platform."""
+    ok = {"code": 0, "message": "ok"}
+    responses = [ok, ok, ok]
+    responses[0 if failed == "messenger" else 1] = ClientConnectionError("offline")
+    cloud = _fake_cloud(
+        "123",
+        async_get_homerooms=AsyncMock(return_value=[{"id": 1, "uid": 2}]),
+        async_request_api=AsyncMock(side_effect=responses),
+    )
+    entry = _fake_entry(cloud, {})
+    config_entry = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.SETUP_IN_PROGRESS)
+    added = []
+    # The real coordinators pick up the entry that is being set up from this context.
+    token = current_entry.set(config_entry)
+    try:
+        with patch.object(sensor_module.HassEntry, "init", return_value=entry), \
+             patch.object(sensor_module, "async_setup_config_entry") as setup:
+            await sensor_module.async_setup_entry(
+                hass, config_entry, lambda entities, **kwargs: added.extend(entities)
+            )
+            setup.assert_awaited_once()
+    finally:
+        current_entry.reset(token)
+
+    account = hass.data[DOMAIN]["accounts"][cloud.account_key]
+    assert added == [account["messenger"], account["scene_history_1"]]
+    sensor = account[failed]
+    assert not sensor.available
+    await sensor.coordinator.async_refresh()
+    assert sensor.available
