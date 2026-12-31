@@ -110,7 +110,7 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
                 if not account.get('messenger'):
                     _migrate_message_entity(hass, cloud)
                     entity = MihomeMessageSensor(hass, cloud)
-                    await entity.coordinator.async_config_entry_first_refresh()
+                    await entity.coordinator.async_refresh()
                     account['messenger'] = entity
                     async_add_entities([entity], update_before_add=False)
 
@@ -122,7 +122,7 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
                     continue
 
                 entity = MihomeSceneHistorySensor(hass, cloud, home_id, home.get('uid'))
-                await entity.coordinator.async_config_entry_first_refresh()
+                await entity.coordinator.async_refresh()
                 account[f'scene_history_{home_id}'] = entity
                 async_add_entities([entity], update_before_add=False)
 
