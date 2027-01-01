@@ -34,6 +34,16 @@ from .core.xiaomi_cloud import (
     MiCloudException,
 )
 
+try:
+    from homeassistant.components.remote import RemoteServiceArgument as RemoteArg
+except ImportError:  # Older HA releases without platform enums
+    class RemoteArg:
+        NUM_REPEATS = 'num_repeats'
+        DELAY_SECS = 'delay_secs'
+        DEVICE = 'device'
+        TIMEOUT = 'timeout'
+
+
 _LOGGER = logging.getLogger(__name__)
 DATA_KEY = f'{ENTITY_DOMAIN}.{DOMAIN}'
 
@@ -143,9 +153,9 @@ class MiotRemoteEntity(MiotEntity, RemoteEntity):
 
     async def async_send_command(self, command, **kwargs):
         """Send commands to a device."""
-        repeat = kwargs.get(remote.ATTR_NUM_REPEATS, remote.DEFAULT_NUM_REPEATS)
-        delays = kwargs.get(remote.ATTR_DELAY_SECS, remote.DEFAULT_DELAY_SECS)
-        did = kwargs.get(remote.ATTR_DEVICE)
+        repeat = kwargs.get(RemoteArg.NUM_REPEATS, remote.DEFAULT_NUM_REPEATS)
+        delays = kwargs.get(RemoteArg.DELAY_SECS, remote.DEFAULT_DELAY_SECS)
+        did = kwargs.get(RemoteArg.DEVICE)
         for _ in range(repeat):
             for cmd in command:
                 try:
@@ -186,9 +196,9 @@ class MiotRemoteEntity(MiotEntity, RemoteEntity):
         """Learn a command from a device."""
         if not self.miot_device:
             return {'error': f'Not support for {self.model}'}
-        timeout = int(kwargs.get(remote.ATTR_TIMEOUT) or 30)
+        timeout = int(kwargs.get(RemoteArg.TIMEOUT) or 30)
         res = {}
-        key = int(kwargs.get(remote.ATTR_DEVICE, 999999))
+        key = int(kwargs.get(RemoteArg.DEVICE, 999999))
         try:
             for idx in range(timeout):
                 if hasattr(self.miot_device, 'read'):

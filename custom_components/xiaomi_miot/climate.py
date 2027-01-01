@@ -10,10 +10,6 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 from homeassistant.components.climate.const import (
-    ATTR_CURRENT_HUMIDITY,
-    ATTR_CURRENT_TEMPERATURE,
-    ATTR_HVAC_MODE,
-    ATTR_FAN_MODE,
     HVACAction,
     HVACMode,
 )
@@ -44,6 +40,21 @@ from .core.miot_spec import (
     MiotService,
     MiotProperty,
 )
+
+try:
+    from homeassistant.components.climate import (
+        ClimateEntityStateAttribute as ClimateAttr,
+        ClimateServiceArgument as ClimateArg,
+    )
+except ImportError:  # Older HA releases without platform enums
+    class ClimateAttr:
+        CURRENT_TEMPERATURE = 'current_temperature'
+        CURRENT_HUMIDITY = 'current_humidity'
+
+    class ClimateArg:
+        HVAC_MODE = 'hvac_mode'
+        FAN_MODE = 'fan_mode'
+
 
 _LOGGER = logging.getLogger(__name__)
 DATA_KEY = f'{ENTITY_DOMAIN}.{DOMAIN}'
@@ -156,11 +167,11 @@ class BaseClimateEntity(BaseEntity):
                     UnitOfTemperature.KELVIN,
                     UnitOfTemperature.FAHRENHEIT,
                 ]:
-                    ext[ATTR_CURRENT_TEMPERATURE] = TemperatureConverter.convert(
+                    ext[ClimateAttr.CURRENT_TEMPERATURE] = TemperatureConverter.convert(
                         num, unit, self._get_temperature_attr('temperature_unit') or UnitOfTemperature.CELSIUS,
                     )
                 elif cls == SensorDeviceClass.HUMIDITY.value:
-                    ext[ATTR_CURRENT_HUMIDITY] = num
+                    ext[ClimateAttr.CURRENT_HUMIDITY] = num
         if ext:
             self.update_attrs(ext)
             self.log.debug('Got bound state from %s: %s', bss, ext)
@@ -342,10 +353,10 @@ class ClimateEntity(XEntity, BaseClimateEntity):
                 self._attr_current_humidity = val
 
     def update_attrs(self, attrs):
-        temp = attrs.get(ATTR_CURRENT_TEMPERATURE)
+        temp = attrs.get(ClimateAttr.CURRENT_TEMPERATURE)
         if temp is not None:
             self._set_temperature_attr('current_temperature', temp)
-        humi = attrs.get(ATTR_CURRENT_HUMIDITY)
+        humi = attrs.get(ClimateAttr.CURRENT_HUMIDITY)
         if humi is not None:
             self._attr_current_humidity = humi
 
@@ -366,7 +377,7 @@ class ClimateEntity(XEntity, BaseClimateEntity):
             await self.device.async_write({self._conv_power.full_name: state})
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode):
-        await self.async_set_temperature(**{ATTR_HVAC_MODE: hvac_mode})
+        await self.async_set_temperature(**{ClimateArg.HVAC_MODE: hvac_mode})
 
     async def async_set_preset_mode(self, preset_mode: str):
         if self._conv_mode:
@@ -374,7 +385,7 @@ class ClimateEntity(XEntity, BaseClimateEntity):
 
     async def async_set_temperature(self, **kwargs):
         dat = {}
-        hvac = kwargs.get(ATTR_HVAC_MODE)
+        hvac = kwargs.get(ClimateArg.HVAC_MODE)
         if hvac == HVACMode.OFF and self._conv_power:
             await self.async_turn_switch(False)
             return
@@ -403,7 +414,7 @@ class ClimateEntity(XEntity, BaseClimateEntity):
                 temp = int(temp)
             dat[self._conv_target_temp.full_name] = temp
 
-        fan_mode = kwargs.get(ATTR_FAN_MODE)
+        fan_mode = kwargs.get(ClimateArg.FAN_MODE)
         if fan_mode and self._conv_speed:
             dat[self._conv_speed.full_name] = fan_mode
 
@@ -418,10 +429,10 @@ class ClimateEntity(XEntity, BaseClimateEntity):
         if not self._conv_speed:
             return
         dat = {
-            ATTR_FAN_MODE: fan_mode,
+            ClimateArg.FAN_MODE: fan_mode,
         }
         if self._attr_is_on is False and HVACMode.FAN_ONLY in self.hvac_modes:
-            dat[ATTR_HVAC_MODE] = HVACMode.FAN_ONLY
+            dat[ClimateArg.HVAC_MODE] = HVACMode.FAN_ONLY
         await self.async_set_temperature(**dat)
 
     async def async_set_swing_mode(self, swing_mode: str):
@@ -555,8 +566,8 @@ class MiirClimateEntity(MiotEntity, BaseClimateEntity, RestoreEntity):
 
     async def async_update(self):
         self.update_bind_sensor()
-        if ATTR_CURRENT_TEMPERATURE in self._state_attrs:
-            self._set_temperature_attr('current_temperature', self._state_attrs.get(ATTR_CURRENT_TEMPERATURE))
+        if ClimateAttr.CURRENT_TEMPERATURE in self._state_attrs:
+            self._set_temperature_attr('current_temperature', self._state_attrs.get(ClimateAttr.CURRENT_TEMPERATURE))
 
     @property
     def is_on(self):
@@ -605,9 +616,9 @@ class MiirClimateEntity(MiotEntity, BaseClimateEntity, RestoreEntity):
 
     async def async_set_temperature(self, **kwargs):
         """Set new target temperature."""
-        if ATTR_HVAC_MODE in kwargs:
+        if ClimateArg.HVAC_MODE in kwargs:
             try:
-                await self.async_set_hvac_mode(kwargs[ATTR_HVAC_MODE])
+                await self.async_set_hvac_mode(kwargs[ClimateArg.HVAC_MODE])
             except (Exception, NotImplementedError):
                 pass
         if not self._prop_temperature:

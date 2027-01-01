@@ -6,10 +6,6 @@ from homeassistant.components.light import (
     LightEntity as BaseEntity,
     LightEntityFeature,  # v2022.5
     ColorMode,
-    ATTR_BRIGHTNESS,
-    ATTR_COLOR_TEMP_KELVIN,
-    ATTR_RGB_COLOR,
-    ATTR_EFFECT,
     DEFAULT_MIN_KELVIN,
     DEFAULT_MAX_KELVIN,
 )
@@ -35,6 +31,23 @@ from .core.miot_spec import (
     MiotService,
     MiotProperty,
 )
+
+try:
+    from homeassistant.components.light import (
+        LightEntityStateAttribute as LightAttr,
+        LightServiceArgument as LightArg,
+    )
+except ImportError:  # Older HA releases without platform enums
+    class LightAttr:
+        BRIGHTNESS = 'brightness'
+        COLOR_TEMP_KELVIN = 'color_temp_kelvin'
+        RGB_COLOR = 'rgb_color'
+        EFFECT = 'effect'
+
+    class LightArg:
+        BRIGHTNESS = 'brightness'
+        EFFECT = 'effect'
+
 
 _LOGGER = logging.getLogger(__name__)
 DATA_KEY = f'{ENTITY_DOMAIN}.{DOMAIN}'
@@ -88,7 +101,7 @@ class LightEntity(XEntity, BaseEntity, RestoreEntity):
             if not isinstance(prop, MiotProperty):
                 continue
             if prop.in_list(['brightness', brightness_property]) or isinstance(conv, MiotBrightnessConv):
-                self._attr_names[ATTR_BRIGHTNESS] = attr
+                self._attr_names[LightAttr.BRIGHTNESS] = attr
                 self._attr_color_mode = ColorMode.BRIGHTNESS
             elif prop.in_list(['color_temperature', color_temp_property]) or isinstance(conv, MiotColorTempConv):
                 self._attr_color_mode = ColorMode.COLOR_TEMP
@@ -114,11 +127,11 @@ class LightEntity(XEntity, BaseEntity, RestoreEntity):
                         fallback_max if pmin is None
                         else MiotColorTempConv.percentage_to_kelvin(pmin)
                     )
-                    self._attr_names[ATTR_COLOR_TEMP_KELVIN] = attr
+                    self._attr_names[LightAttr.COLOR_TEMP_KELVIN] = attr
                 elif prop.unit in ['kelvin']:
                     self._attr_min_color_temp_kelvin = int(prop.range_min() or DEFAULT_MIN_KELVIN)
                     self._attr_max_color_temp_kelvin = int(prop.range_max() or DEFAULT_MAX_KELVIN)
-                    self._attr_names[ATTR_COLOR_TEMP_KELVIN] = attr
+                    self._attr_names[LightAttr.COLOR_TEMP_KELVIN] = attr
                 else:
                     # Convert mireds range to kelvin (mireds min -> kelvin max)
                     mireds_min = prop.range_min()
@@ -127,10 +140,10 @@ class LightEntity(XEntity, BaseEntity, RestoreEntity):
                     self._attr_max_color_temp_kelvin = int(1_000_000 / mireds_min) if mireds_min else 6500
                     self._attr_names[ATTR_COLOR_TEMP] = attr
             elif prop.in_list(['color', color_property]) or isinstance(conv, MiotRgbColorConv):
-                self._attr_names[ATTR_RGB_COLOR] = attr
+                self._attr_names[LightAttr.RGB_COLOR] = attr
                 modes.add(ColorMode.RGB)
             elif prop.in_list(['mode', 'color_mode', mode_property]):
-                self._attr_names[ATTR_EFFECT] = attr
+                self._attr_names[LightAttr.EFFECT] = attr
                 self._attr_effect_list = prop.list_descriptions()
                 self._attr_supported_features |= LightEntityFeature.EFFECT
 
@@ -139,8 +152,8 @@ class LightEntity(XEntity, BaseEntity, RestoreEntity):
     def get_state(self) -> dict:
         return {
             self.attr: self._attr_is_on,
-            ATTR_BRIGHTNESS: self._attr_brightness,
-            ATTR_COLOR_TEMP_KELVIN: self._attr_color_temp_kelvin,
+            LightAttr.BRIGHTNESS: self._attr_brightness,
+            LightAttr.COLOR_TEMP_KELVIN: self._attr_color_temp_kelvin,
         }
 
     def set_state(self, data: dict):
@@ -148,11 +161,11 @@ class LightEntity(XEntity, BaseEntity, RestoreEntity):
         if val is not None:
             self._attr_is_on = bool(val)
 
-        if (val := data.get(self._attr_names.get(ATTR_BRIGHTNESS))) is not None:
+        if (val := data.get(self._attr_names.get(LightAttr.BRIGHTNESS))) is not None:
             self._attr_brightness = val
             if self._brightness_for_on is not None:
                 self._attr_is_on = val >= self._brightness_for_on
-        if (val := data.get(self._attr_names.get(ATTR_COLOR_TEMP_KELVIN))) is not None:
+        if (val := data.get(self._attr_names.get(LightAttr.COLOR_TEMP_KELVIN))) is not None:
             if val != self._attr_color_temp_kelvin:
                 self._attr_color_temp_kelvin = val
                 self._attr_color_mode = ColorMode.COLOR_TEMP
@@ -161,11 +174,11 @@ class LightEntity(XEntity, BaseEntity, RestoreEntity):
             if kelvin and kelvin != self._attr_color_temp_kelvin:
                 self._attr_color_temp_kelvin = kelvin
                 self._attr_color_mode = ColorMode.COLOR_TEMP
-        if (val := data.get(self._attr_names.get(ATTR_RGB_COLOR))) is not None:
+        if (val := data.get(self._attr_names.get(LightAttr.RGB_COLOR))) is not None:
             if val != self._attr_rgb_color:
                 self._attr_rgb_color = val
                 self._attr_color_mode = ColorMode.RGB
-        if (val := data.get(self._attr_names.get(ATTR_EFFECT))) is not None:
+        if (val := data.get(self._attr_names.get(LightAttr.EFFECT))) is not None:
             self._attr_effect = val
 
     async def async_turn_on(self, **kwargs):
@@ -207,7 +220,7 @@ class MiirLightEntity(MiirToggleEntity, BaseEntity):
 
     async def async_turn_on(self, **kwargs):
         """Turn the entity on."""
-        bright = kwargs.get(ATTR_BRIGHTNESS)
+        bright = kwargs.get(LightArg.BRIGHTNESS)
         if bright is None:
             pass
         elif bright > self._attr_brightness and self._act_bright_up:
@@ -215,7 +228,7 @@ class MiirLightEntity(MiirToggleEntity, BaseEntity):
         elif bright < self._attr_brightness and self._act_bright_dn:
             return await self.async_call_action(self._act_bright_dn)
 
-        effect = kwargs.get(ATTR_EFFECT)
+        effect = kwargs.get(LightArg.EFFECT)
         if act := self._miot_service.get_action(effect):
             return await self.async_call_action(act)
 
