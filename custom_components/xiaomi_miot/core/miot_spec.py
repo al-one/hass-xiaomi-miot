@@ -34,6 +34,7 @@ from .const import (
 from .utils import get_translation_langs, convert_globs_to_pattern
 
 _LOGGER = logging.getLogger(__name__)
+RE_CJK = re.compile(r'[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]')
 
 # https://iot.mi.com/new/doc/accesses/direct-access/other-platform-access/control-api#MIOT%E7%8A%B6%E6%80%81%E7%A0%81
 SPEC_ERRORS = {
@@ -268,6 +269,22 @@ class MiotSpec(MiotSpecInstance):
         if not domain:
             domain = DOMAIN
         return f'{domain}.{eid}'
+
+    def is_english_locale(self):
+        hass = self.hass
+        if not hass:
+            return False
+        lang = None
+        if isinstance(getattr(hass, 'data', None), dict):
+            dom = hass.data.get(DOMAIN)
+            if isinstance(dom, dict):
+                cfg = dom.get('config')
+                if isinstance(cfg, dict):
+                    lang = cfg.get('language')
+        if not lang:
+            lang = getattr(getattr(hass, 'config', None), 'language', None)
+        lang = str(lang or '').strip().lower()
+        return lang == 'en' or lang.startswith(('en-', 'en_'))
 
     def get_spec_translation(self, siid, piid=None, aiid=None, viid=None):
         if viid != None and not self.trans_options:
@@ -720,13 +737,30 @@ class MiotProperty(MiotSpecInstance):
                 return True
         return False
 
+    @staticmethod
+    def _fallback_english_desc(inst, des):
+        if des and RE_CJK.search(des) and inst.name and not RE_CJK.search(inst.name):
+            ret = inst.get_translation(inst.name, spec=False)
+            return inst.name if RE_CJK.search(ret) else ret
+        return des
+
     @property
     def short_desc(self):
         serv = self.service
+        is_en = serv.spec.is_english_locale()
         sde = ''
         if self.name in ['on', 'switch']:
             sde = serv.get_spec_translation() or ''
         pde = self.get_spec_translation() or ''
+        if is_en:
+            if RE_CJK.search(pde):
+                pde = ''
+            if RE_CJK.search(sde):
+                if pde:
+                    sde = serv.get_translation((serv.description or serv.name).strip(), spec=False)
+                    sde = self._fallback_english_desc(serv, sde)
+                else:
+                    sde = ''
         if sde and pde:
             pde = pde.replace(sde, '')
         des = f'{sde} {pde}'.strip()
@@ -742,8 +776,12 @@ class MiotProperty(MiotSpecInstance):
                 return ret
             sde = serv.get_translation(sde, spec=False)
             pde = self.get_translation(pde, spec=False)
-            if sde != pde:
+            if is_en:
+                sde = self._fallback_english_desc(serv, sde)
+                pde = self._fallback_english_desc(self, pde)
+            if sde.lower() != pde.lower():
                 return f'{sde} {pde}'.strip()
+            des = pde if pde != self.name else sde
         arr = des.split(' ')
         return ' '.join(dict(zip(arr, arr)).keys())
 
